@@ -1602,6 +1602,20 @@ class CombineRunner:
                 except FileNotFoundError:
                     pass
                 break
+        else:
+            # not a single era's year (e.g. "run3", the merged fit): the summed luminosity of every configured era
+            total, found = 0.0, False
+            for era in self.config["eras"]:
+                try:
+                    with open(era["year_config"]) as f:
+                        lumi = yaml.safe_load(f).get("lumi")
+                except FileNotFoundError:
+                    continue
+                if lumi is not None:
+                    total += float(lumi)
+                    found = True
+            if found:
+                return f"{total:.1f} fb^{{-1}} ({year})"
         return ""
 
     def run_pulls(self, workspace: str, output_dir: str, datacard_file: str,

@@ -348,6 +348,11 @@ _REGION_LABELS: Dict[str, str] = {
     "1b:CR_Zee":      r"Z(ee) CR, 1b",
     "2b:CR_Zmumu":    r"Z($\mu\mu$) CR, 2b",
     "2b:CR_Zee":      r"Z(ee) CR, 2b",
+    # Z CRs named by jet multiplicity (no b-tag requirement): 2j = Njets<=2, 3j = 2<=Njets<=3
+    "2j:CR_Zmumu":    r"Z($\mu\mu$) CR, 2j",
+    "2j:CR_Zee":      r"Z(ee) CR, 2j",
+    "3j:CR_Zmumu":    r"Z($\mu\mu$) CR, 3j",
+    "3j:CR_Zee":      r"Z(ee) CR, 3j",
     # Top CRs
     "2b:CR_Topmunu":  r"Top($\mu\nu$) CR, 2b",
     "2b:CR_Topenu":   r"Top(e$\nu$) CR, 2b",
@@ -673,6 +678,12 @@ class PlotManager:
                 self.process_groups[label] = patterns
 
         self.event_selection_variables: List[str] = self.config.get("event_selection_variables", [])
+
+        # Data-driven QCD (darkbottomline estimate-qcd): folder with qcd_<cat>_<region>_<variable>.root.
+        # When set, the QCD stack entry of a region plot / ROOT file comes from the estimate instead of
+        # the QCD MC (see _apply_qcd_estimate).
+        self._qcd_estimate_dir: Optional[str] = self.config.get("qcd_estimate_dir")
+        self._qcd_estimate_cache: Dict[Tuple[str, str, str], Any] = {}
 
         logging.debug("Plot manager initialized")
 
@@ -1273,6 +1284,44 @@ class PlotManager:
                 fh.write(f"Data obs & {cells} \\\\ \\bottomrule\n")
             fh.write("\\end{tabular}\n\\end{table}\n")
 
+    def _load_qcd_estimate(self, category: str, region_dir: str, variable: str):
+        """(values, edges, variances) of the data-driven QCD histogram for one region/variable, or None."""
+        key = (category, region_dir, variable)
+        if key not in self._qcd_estimate_cache:
+            res = None
+            path = Path(self._qcd_estimate_dir) / f"qcd_{category}_{region_dir}_{variable}.root"
+            if path.exists():
+                try:
+                    import uproot as _up
+                    with _up.open(str(path)) as f:
+                        h = f["QCD"]
+                        vals, edges = h.to_numpy()
+                        res = (np.asarray(vals, float), np.asarray(edges, float),
+                               np.asarray(h.variances(), float))
+                except Exception as exc:
+                    logging.warning("Could not read QCD estimate %s: %s", path, exc)
+            self._qcd_estimate_cache[key] = res
+        return self._qcd_estimate_cache[key]
+
+    def _apply_qcd_estimate(self, background_rows, region: str, variable: str, bins: np.ndarray):
+        """Swap the QCD MC row for the data-driven estimate (no-op without qcd_estimate_dir).
+
+        The estimate only exists for the variable it was binned in (the Combine fit variable). For every
+        other variable the QCD MC row is dropped, so the stack never mixes MC and data-driven QCD.
+        """
+        if not self._qcd_estimate_dir or region == "event_selection":
+            return background_rows
+        info = self._parse_region_name(region)
+        est = self._load_qcd_estimate(info["category"], info["region_dir"], variable)
+        rows = [r for r in background_rows if r[0] != "QCD"]
+        if est is None:
+            return rows
+        vals, edges, var = est
+        if len(edges) != len(bins) or not np.allclose(edges, bins):
+            logging.warning("QCD estimate binning differs from plot binning for %s/%s; skipping it", region, variable)
+            return rows
+        return rows + [("QCD", vals, var)]
+
     def _plot_stacked_variable(
         self,
         variable: str,
@@ -1300,6 +1349,8 @@ class PlotManager:
         if not _HAS_MPLHEP:
             logging.warning("mplhep not available — skipping stacked plot for %s", variable)
             return []
+
+        background_rows = self._apply_qcd_estimate(background_rows, region, variable, bins)
 
         total_mc_yield = float(np.sum(sum(h for _, h, _ in background_rows)))
         data_yield = float(np.sum(data_ndarray)) if data_ndarray is not None else None
@@ -1338,6 +1389,9 @@ class PlotManager:
                      or color_map.get(simplify_sample_label(label), "#3f90da"))
             disp_label = (self._group_labels.get(label)
                           or _get_legend_label(label))
+            if label == "QCD" and self._qcd_estimate_dir and region != "event_selection":
+                # the row is the data-driven estimate (_apply_qcd_estimate), not the Mu-enriched MC of the group label
+                disp_label = "QCD (data-driven)"
             ax.stairs(
                 next_cum, bins, baseline=cumulative,
                 fill=True, alpha=1.0, linewidth=0, color=color,
@@ -2593,6 +2647,7 @@ class PlotManager:
                     "weight_electronUP", "weight_electronDOWN",
                     "weight_electronHLTUP", "weight_electronHLTDOWN",
                     "weight_metHLTUP", "weight_metHLTDOWN",
+                    "weight_ewkUP", "weight_ewkDOWN",
                     "weight_pdfUP", "weight_pdfDOWN",
                     "weight_scaleUP", "weight_scaleDOWN",
                 ]
@@ -4101,6 +4156,7 @@ class PlotManager:
                     "weight_electronUP", "weight_electronDOWN",
                     "weight_electronHLTUP", "weight_electronHLTDOWN",
                     "weight_metHLTUP", "weight_metHLTDOWN",
+                    "weight_ewkUP", "weight_ewkDOWN",
                     "weight_pdfUP", "weight_pdfDOWN",
                     "weight_scaleUP", "weight_scaleDOWN",
                 ]

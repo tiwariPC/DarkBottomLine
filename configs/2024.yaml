@@ -18,6 +18,7 @@ one_mc_for_all:
 # Correction file paths (user must provide actual files)
 corrections:
    pileup: data/corrections/2024/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15_puWeights_BCDEFGHI.json.gz
+   ewkNLO: data/corrections/ewk_nlo.yaml   # EWK NLO factor of W+jets / Z+jets / DY vs gen boson pT (see the file header)
    pileup_name: "Collisions24_BCDEFGHI_goldenJSON"
    btagSF: data/corrections/2024/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15_btagging.json.gz
    muonSF_highPT: data/corrections/2024/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15_muon_HighPt.json.gz

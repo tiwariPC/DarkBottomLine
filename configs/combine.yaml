@@ -128,15 +128,12 @@ datacard:
     singletop:   {name: "singletop", plot_group_label: "singletop"}
     diboson:     {name: "diboson",   plot_group_label: "Diboson"}
     smhiggs:     {name: "smhiggs",   plot_group_label: "SMHiggs"}
-    # qcd disabled by default: no QCD CR exists in regions.yaml today, so no
-    # "QCD" process_group is produced by histo-production and there is no
-    # ROOT histogram for combine_tools.py to read. `enabled: false` is read
-    # by CombineDatacardWriter/write_shapes to skip this process entirely
-    # (not written into the datacard bin/rate/systematics rows or shapes.root)
-    # rather than failing with a missing-histogram-key error. Flip to
-    # enabled: true once a QCD estimate (e.g. ABCD in a dedicated QCD CR) is
-    # wired upstream and plotting.yaml gains a matching "QCD" process_group.
-    qcd:         {name: "qcd", enabled: false, plot_group_label: "QCD"}
+    # Data-driven QCD (min DeltaPhi extrapolation, `darkbottomline estimate-qcd`, configs/qcd.yaml).
+    # The estimate is injected as the "QCD" histogram of every region's hist_*.root, so it needs
+    # estimate-qcd to have run (with --region-root-dir) before make-datacard. `enabled: false` makes
+    # CombineDatacardWriter/write_shapes skip the process entirely (no row, no shape), for productions
+    # without a QCD estimate.
+    qcd:         {name: "qcd", enabled: true, plot_group_label: "QCD"}
 
   data:
     name: "data_obs"
@@ -178,13 +175,14 @@ datacard:
 
     # Flat background normalization uncertainties, matching Run2's real
     # values (datacard_template_1b_perBin_asChanel_addProcs.yaml: norm_stop
-    # 1.1, norm_diboson 1.2, norm_smh 1.2, norm_dyjets 1.05). norm_qcd
-    # omitted — no QCD CR/process active in Run3 today (see qcd: enabled:
-    # false above).
+    # 1.1, norm_diboson 1.2, norm_smh 1.2, norm_dyjets 1.05). norm_qcd is the
+    # flat 20% on the data-driven QCD yield (configs/qcd.yaml qcd.norm_uncertainty); its fit statistical
+    # error is carried by the bin variance of the QCD histogram (mcStats).
     norm_diboson: {type: "lnN", value: 1.2,  processes: ["diboson"]}
     norm_dyjets:   {type: "lnN", value: 1.05, processes: ["dyjets", "zjets"]}   # Run 2: dyjets in the CRs, zjets in the SR
     norm_smhiggs: {type: "lnN", value: 1.2,  processes: ["smhiggs"]}
     norm_singletop: {type: "lnN", value: 1.1, processes: ["singletop"]}
+    norm_qcd:      {type: "lnN", value: 1.2,  processes: ["qcd"]}
 
     # The b-tag weight is applied to every selected jet in every region (SF on tagged jets,
     # (1-SF*eff)/(1-eff) on untagged ones), split into two independent components with their
@@ -259,6 +257,9 @@ datacard:
     JECRelativeSample_year: {type: "shape", syst_suffix: "JECRelativeSample_{year}", name_template: "CMS_scale_j_RelativeSample_{year}", processes: ["signal","ttbar","wjets","zjets","dyjets","singletop","diboson","smhiggs"]}
     JER:         {type: "shape", syst_suffix: "JER", name_template: "CMS_res_j_13p6TeV", processes: ["signal","ttbar","wjets","zjets","dyjets","singletop","diboson","smhiggs"]}
     pileup:      {type: "shape", syst_suffix: "weight_pileup", name_template: "CMS_pileup_13p6TeV", processes: ["signal","ttbar","wjets","zjets","dyjets","singletop","diboson","smhiggs"]}
+    # EWK NLO correction of W+jets / Z+jets / DY (data/corrections/ewk_nlo.yaml): Run2 variation, weight x1.5 / x0.5 (weight_ewkUP/DOWN).
+    # One nuisance for the three processes (the same flat variation in Run2).
+    ewk:         {type: "shape", syst_suffix: "weight_ewk", name_template: "CMS_ewk_13p6TeV", processes: ["wjets","zjets","dyjets"]}
     muonSF:      {type: "shape", syst_suffix: "weight_muon", name_template: "CMS_eff_m_id_{year}", processes: ["signal","ttbar","wjets","zjets","dyjets","singletop","diboson","smhiggs"]}
     electronSF:  {type: "shape", syst_suffix: "weight_electron", name_template: "CMS_eff_e_id_13p6TeV", processes: ["signal","ttbar","wjets","zjets","dyjets","singletop","diboson","smhiggs"]}
     # electronHLT -> CMS_eff_e_trigger_{year}, direct match in

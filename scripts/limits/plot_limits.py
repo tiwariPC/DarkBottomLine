@@ -3,6 +3,8 @@
 
   years   per-year curves + the combination with its Brazil bands and a ratio-to-combined panel, in r and in sigma (fb)
   single  one year (or the combination) with its Brazil bands and the Run 2 curves (observed, theory; expected in r only)
+  compare two limit sets of the same tag (e.g. default vs another region selection): expected medians, the first set's
+          Brazil bands, and a ratio (second / first) panel
 
 Examples (the layout of the production output is <base>/combine/limits/limits_bbDM_<tag>.txt):
   python scripts/limits/plot_limits.py years  --limits-dir B/combine/limits --out B/plots --years 2024 2025 2026 --combined run3
@@ -10,6 +12,8 @@ Examples (the layout of the production output is <base>/combine/limits/limits_bb
   python scripts/limits/plot_limits.py years  --limits-dir B/combine/limits --combined-dir B2/combine/limits --years 2024 2025 \\
         --combined run3 --combined-label 2024+25 --out B/plots            # combination of a subset of the years
   python scripts/limits/plot_limits.py single --limits-dir B/combine/limits --out B/plots --tag 2026 --run2-file run2_limits_mA600.txt
+  python scripts/limits/plot_limits.py compare --limits-dir B/combine/limits --other-dir B2/combine/limits --out B2/plots \\
+        --tags run3 2024 2025 2026 --label "default" --other-label "W CR: no MET cut, Z CR: Z pT > 100"
 """
 import argparse, sys
 from pathlib import Path
@@ -100,6 +104,32 @@ def plot_single(a, mA, to_sigma, name):
     save(fig, a.out, name, mA)
 
 
+def plot_compare(a, tag, mA, to_sigma):
+    d0, d1 = read(a.limits_dir, tag, to_sigma), read(a.other_dir, tag, to_sigma)
+    xs = sorted(x for (m, x) in d0 if m == mA and (m, x) in d1)
+    lumi = a.lumi if a.lumi else (sum(LUMI.values()) if tag == "run3" else LUMI[tag])
+    fig, (ax, rx) = plt.subplots(2, 1, figsize=(8, 9), sharex=True, gridspec_kw={"height_ratios": [3, 1.1], "hspace": 0.05})
+    mp.bands(ax, d0, mA, xs, suffix=f" ({a.label})", lw=None, med=f"{a.label}, median")
+    ax.plot(xs, [d1[(mA, v)][0.5] for v in xs], "o-", color="tab:blue", ms=5, lw=1.8, label=f"{a.other_label}, median")
+    mp.theory(ax, xs, mA, to_sigma)
+    ax.set_xlim(50 if mA == 600 else 10, max(xs))
+    if mA == 600:
+        ax.set_xticks([50, 100, 200, 300, 400, 500])
+    ax.set_yscale("log"); mp.ylabel(ax, to_sigma); mp.headroom(ax, 600.0 if to_sigma else 60.0)
+    mp.model_box(ax, mA)
+    hep.cms.label("Work in Progress", data=True, lumi=round(lumi, 1), com=13.6, ax=ax, fontsize=20)
+    ax.text(0.97, 0.58, "1b + 2b" + ("" if tag == "run3" else f" ({tag})"), transform=ax.transAxes, ha="right", fontsize=16)
+    ax.tick_params(axis="y", labelsize=24); rx.tick_params(axis="x", labelsize=20); rx.tick_params(axis="y", labelsize=20)
+    ax.legend(loc="upper left", bbox_to_anchor=(0.36, 0.985), frameon=False, labelspacing=0.35, fontsize=13, ncol=1, handlelength=1.6)
+    ratio = [d1[(mA, v)][0.5] / d0[(mA, v)][0.5] for v in xs]
+    rx.plot(xs, ratio, "o-", color="tab:blue", ms=5, lw=1.8)
+    rx.axhline(1, color="gray", lw=1.2, ls="--")
+    half = max(0.03, 1.15 * max(abs(r - 1.0) for r in ratio)); rx.set_ylim(1 - half, 1 + half)
+    rx.set_ylabel(f"ratio to {a.label}", fontsize=18)
+    rx.set_xlabel(r"$\mathit{m}_{\mathsf{a}}$ (GeV)", usetex=True)
+    save(fig, a.out, f"limits_compare_{tag}_{'xsec' if to_sigma else 'r'}", mA)
+
+
 def save(fig, out, name, mA):
     Path(out).mkdir(parents=True, exist_ok=True)
     fig.savefig(f"{out}/{name}_mA{mA}.png", dpi=130, bbox_inches="tight"); fig.savefig(f"{out}/{name}_mA{mA}.pdf", bbox_inches="tight")
@@ -109,11 +139,16 @@ def save(fig, out, name, mA):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="mode", required=True)
-    for m in ("years", "single"):
+    for m in ("years", "single", "compare"):
         p = sub.add_parser(m); p.add_argument("--limits-dir", required=True, help="directory with limits_bbDM_<tag>.txt")
         p.add_argument("--out", required=True)
         p.add_argument("--mA", type=int, nargs="+", default=[600, 1500])
         p.add_argument("--run2-file", default=None, help="Run 2 limit table (mA ma exp2.5 exp16 exp50 exp84 exp97.5 obs, pb); needed for --run2 / single mode at mA=600")
+    c = sub.choices["compare"]
+    c.add_argument("--other-dir", required=True, help="directory with the second set of limit tables (--limits-dir is the first, the reference)")
+    c.add_argument("--tags", nargs="+", default=["run3"], help="limit tables to compare (run3, 2024, 2025, 2026)")
+    c.add_argument("--label", default="default"); c.add_argument("--other-label", default="new")
+    c.add_argument("--lumi", type=float, default=None, help="luminosity label (fb-1); default from the tag")
     y = sub.choices["years"]
     y.add_argument("--years", nargs="+", default=["2024", "2025", "2026"], choices=list(LUMI))
     y.add_argument("--combined", default="run3", help="tag of the combination table (limits_bbDM_<combined>.txt)")
@@ -125,6 +160,12 @@ def main():
     s.add_argument("--lumi", type=float, default=None, help="luminosity label (fb-1); default from --tag if a year")
     a = ap.parse_args()
     mp.RUN2_FILE = a.run2_file
+    if a.mode == "compare":
+        for tag in a.tags:
+            for mA in a.mA:
+                for to_sigma in (False, True):
+                    plot_compare(a, tag, mA, to_sigma)
+        return
     for mA in a.mA:
         for to_sigma, base in ((False, "r"), (True, "xsec")):
             if a.mode == "years":

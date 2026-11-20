@@ -103,6 +103,25 @@ def _is_signal_sample(input_list: List[str]) -> bool:
     return any("2hdma" in entry.lower() for entry in input_list)
 
 
+def _sample_name_from_input(input_list: List[str]) -> Optional[str]:
+    """Sample name of an event-selection input: the stem of the first entry (a samplelist .txt or a ROOT file), with the
+    trailing "-<uuid>" of a CMS file name removed. Used to gate sample-specific corrections (EWK NLO of W/Z/DY).
+
+    Returns None (and warns) when the entries clearly belong to different samples, so a mixed input never gets a
+    sample-specific correction by accident: the entries are compared by the part of the stem before the first "_".
+    """
+    stems = []
+    for entry in input_list or []:
+        stem = Path(str(entry)).stem
+        stems.append(re.sub(r"-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "", stem))
+    if not stems:
+        return None
+    if len({st.split("_")[0] for st in stems}) > 1:
+        logging.warning("Input mixes several samples (%s ...): no sample-specific correction will be applied", stems[:3])
+        return None
+    return stems[0]
+
+
 def run_analysis(args):
     """Run basic analysis."""
     logging.info("Running basic analysis...")
@@ -112,6 +131,7 @@ def run_analysis(args):
     if args.data:
         config.setdefault("data", {})["is_data"] = True
     config.setdefault("data", {})["is_signal"] = _is_signal_sample(args.input)
+    config["data"]["sample_name"] = _sample_name_from_input(args.input)
     if getattr(args, "one_mc_for_all", False):
         config.setdefault("data", {})["one_mc_for_all"] = True
 
@@ -1113,6 +1133,7 @@ def run_analyzer(args):
     if args.data:
         config.setdefault("data", {})["is_data"] = True
     config.setdefault("data", {})["is_signal"] = _is_signal_sample(args.input)
+    config["data"]["sample_name"] = _sample_name_from_input(args.input)
     if getattr(args, "one_mc_for_all", False):
         config.setdefault("data", {})["one_mc_for_all"] = True
 
@@ -2400,6 +2421,12 @@ def make_event_plots(args):
         if default_cfg.exists():
             plot_config = load_config(str(default_cfg))
 
+    # Data-driven QCD from `estimate-qcd`: the QCD entry of the region stacks / ROOT files comes from it
+    if getattr(args, "qcd_dir", None):
+        plot_config = dict(plot_config or {})
+        plot_config["qcd_estimate_dir"] = args.qcd_dir
+        logging.info("Using the data-driven QCD estimate from %s", args.qcd_dir)
+
     plot_manager = PlotManager(config=plot_config)
     # Recoil threshold (year config event_selection.recoil_min): re-applied to shifted
     # recoil in the JES/JER systematic-variation histograms.
@@ -2504,6 +2531,52 @@ def make_event_plots(args):
         root_input_folder=getattr(args, "root_input_folder", None),
     )
     logging.info(f"analyze-regions: {len(out_files)} plot(s) written to {args.output_dir}")
+
+
+def estimate_qcd(args):
+    """Data-driven QCD estimate (DeltaPhi extrapolation) from EVENTSELECTION.root files.
+
+    Writes qcd_<cat>_<region>_<variable>.root under --output and, with --region-root-dir, injects the
+    estimate as the "QCD" histogram (and into TotalBkg) of the matching hist_*.root region files.
+    """
+    import json
+    from darkbottomline import qcd_estimation as qe
+    from darkbottomline.plotting import PlotManager
+
+    year_cfg = load_config(args.config)
+    luminosity = float(year_cfg.get("lumi", year_cfg.get("luminosity", 1.0)))
+    qcd_cfg = load_config(args.qcd_config)["qcd"]
+    if not qcd_cfg.get("enabled", True):
+        logging.info("estimate-qcd: qcd.enabled is false, nothing to do")
+        return
+    plot_config = load_config(args.plot_config) if args.plot_config else load_config(
+        str(Path(__file__).parent.parent / "configs" / "plotting.yaml"))
+    regions_cfg = load_config(args.regions_config)["regions"]
+
+    with open(args.xsection_json) as f:
+        cross_sections = PlotManager._normalize_cross_sections(json.load(f))
+
+    plot_manager = PlotManager(config=plot_config)
+    regions = [r.strip() for r in args.regions.split(",")] if args.regions else None
+    cache = Path(args.output) / "qcd_2d.npz"
+    if args.refit and cache.exists():
+        logging.info("estimate-qcd: refitting from cached 2D histograms %s", cache)
+        results = qe.estimate_from_saved_2d(str(cache), qcd_cfg, regions)
+        qe.save_2d(results, str(cache))   # rewrite the cache without the (blinded) data above the DeltaPhi cut
+    else:
+        results = qe.run_estimation(args.input, plot_manager, regions_cfg, qcd_cfg, cross_sections,
+                                    luminosity, regions)
+        Path(args.output).mkdir(parents=True, exist_ok=True)
+        qe.save_2d(results, str(cache))
+    if args.fit_plots:
+        fit_files = qe.plot_fits(results, args.fit_plots, qcd_cfg, lumi=luminosity)
+        logging.info("estimate-qcd: %d fit plot(s) written to %s", len(fit_files), args.fit_plots)
+    paths = qe.write_qcd_histograms(results, args.output, qcd_cfg.get("output_key", "QCD"))
+    logging.info("estimate-qcd: wrote %d file(s) to %s", len(paths), args.output)
+    if args.region_root_dir:
+        for region, res in results.items():
+            qe.inject_into_region_file(args.region_root_dir, region, res["variable"], res["values"],
+                                       res["edges"], res["variances"], qcd_cfg.get("output_key", "QCD"))
 
 
 def _region_blind(combine_config: Dict[str, Any], region_role: str,
@@ -3287,6 +3360,8 @@ Examples:
                                help="Produce stacked event-selection plots (before region cuts)")
     analyze_parser.add_argument("--plot-config", default=None,
                                help="Plotting YAML (default: configs/plotting.yaml)")
+    analyze_parser.add_argument("--qcd-dir", default=None,
+                               help="Folder with qcd_*.root from `estimate-qcd`: use the data-driven QCD in the region plots/ROOT files")
     analyze_parser.add_argument("--output-dir", default="outputs",
                                help="Output directory for plots (default: outputs)")
     analyze_parser.add_argument("--show-data", action="store_true", default=False,
@@ -3555,6 +3630,21 @@ Examples:
     datacard_parser.add_argument("--blind", dest="blind", action="store_true", default=None, help="Force blind (Asimov observation)")
     datacard_parser.add_argument("--unblind", dest="blind", action="store_false", help="Force unblind (real data observation)")
     datacard_parser.set_defaults(func=make_datacard)
+
+    # Data-driven QCD estimate
+    qcd_parser = subparsers.add_parser("estimate-qcd", help="Data-driven QCD estimate (DeltaPhi extrapolation)")
+    qcd_parser.add_argument("--input", required=True, help="Folder with *_EVENTSELECTION.root files")
+    qcd_parser.add_argument("--config", required=True, help="Year config YAML (luminosity)")
+    qcd_parser.add_argument("--qcd-config", default="configs/qcd.yaml", help="QCD estimate config")
+    qcd_parser.add_argument("--regions-config", default="configs/regions.yaml", help="regions.yaml")
+    qcd_parser.add_argument("--plot-config", help="plotting.yaml (default: configs/plotting.yaml)")
+    qcd_parser.add_argument("--xsection-json", required=True, help="Cross-section JSON")
+    qcd_parser.add_argument("--regions", help="Comma-separated region keys (default: all in qcd.yaml)")
+    qcd_parser.add_argument("--output", required=True, help="Output directory for qcd_*.root")
+    qcd_parser.add_argument("--fit-plots", default=None, help="Directory for the per-region/per-bin fit diagnostic plots")
+    qcd_parser.add_argument("--refit", action="store_true", help="Redo the fits from <output>/qcd_2d.npz instead of re-reading the inputs")
+    qcd_parser.add_argument("--region-root-dir", help="Region-plots root dir: inject the estimate as 'QCD' into its hist_*.root")
+    qcd_parser.set_defaults(func=estimate_qcd)
 
     # Run Combine command
     combine_parser = subparsers.add_parser("run-combine", help="Run Combine fits")

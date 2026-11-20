@@ -1,0 +1,24 @@
+# Electroweak NLO correction factors for V+jets as a function of the generator-level boson pT [GeV].
+# Source: Run2 bbMET analysis, ExoPieUtils/scalefactortools/EWKfactory_2018.py (getEWKW, getEWKZ); the 2017 table is identical.
+# Generated from those functions (not typed by hand). Bin i is [edges[i-1], edges[i]) with the first bin below edges[0] and the
+# last bin open-ended (pT >= edges[-1]): len(values) == len(edges) + 1.
+# Used by CorrectionManager.get_ewk_weights (darkbottomline/corrections.py); enabled per year with corrections.ewkNLO in configs/<year>.yaml.
+
+# The factor is applied to MC samples whose name starts with one of these prefixes (Run2 gated by sample name too):
+# W+jets -> table `w`, Z+jets and DY -> table `z`. Other samples and data are not corrected.
+samples:
+  w: ["WtoLNu"]
+  z: ["DYto2L", "Zto2Nu"]
+
+# Boson pT is the pT of the last-copy gen W/Z in GenPart. In ~5% of the DY events (gamma*/Z interference in amcatnloFXFX) the boson is not stored
+# in GenPart (only the lepton pair); those events get 1.0 unless this is true, which then uses LHE_Vpt (> 0) for them.
+lhe_vpt_fallback: false
+
+# Run2 variation: weightEWK_up = 1.5 x weightEWK, weightEWK_down = 0.5 x weightEWK (bbMETAnalyzer.py).
+syst: {up: 1.5, down: 0.5}
+
+edges: [170, 200, 230, 260, 290, 320, 350, 390, 430, 470, 510, 550, 590, 640, 690, 740, 790, 840, 900, 960, 1020, 1090, 1160]
+
+w: [0.96648144722, 0.958350896835, 0.94851320982, 0.938303768635, 0.929393827915, 0.919687867165, 0.910424590111, 0.900288462639, 0.889121949673, 0.877254605293, 0.866529941559, 0.856031835079, 0.845360279083, 0.834675312042, 0.822288095951, 0.810778558254, 0.799689173698, 0.788566112518, 0.777413368225, 0.765404522419, 0.753710508347, 0.74226218462, 0.729250490665, 0.716423392296]
+
+z: [0.970592081547, 0.964424192905, 0.956695139408, 0.948747217655, 0.94176107645, 0.934245705605, 0.927089333534, 0.919180750847, 0.909925639629, 0.900910794735, 0.892561435699, 0.884353041649, 0.876099944115, 0.867687404156, 0.858047068119, 0.849013924599, 0.840316832066, 0.832017362118, 0.823544859886, 0.814595520496, 0.806228935719, 0.798037588596, 0.789693713188, 0.781163275242]

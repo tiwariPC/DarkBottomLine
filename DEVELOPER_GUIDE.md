@@ -514,6 +514,15 @@ muons:
 
 - **Location**: `CorrectionManager.get_pileup_weight()` method
 
+### EWK NLO correction of W+jets / Z+jets / DY
+
+**Files**: `data/corrections/ewk_nlo.yaml` (tables and gate), `darkbottomline/corrections.py`
+
+- **Location**: `CorrectionManager.get_ewk_weights()` (called by `compute_event_weights`); it is part of `full_event_weight`
+- **Change the factors**: edit `w` / `z` / `edges` in `ewk_nlo.yaml`; the year configs point to it with `corrections.ewkNLO`
+- **Change which samples get it**: edit the name prefixes under `samples:` (needs `config["data"]["sample_name"]`, set by `cli.py`)
+- **Variation**: `syst.up` / `syst.down` multiply the factor, written as `weight_ewkUP` / `weight_ewkDOWN` and used by the `ewk` shape systematic in `configs/combine.yaml`
+
 ### Modify Scale Factors (B-tag, Lepton, etc.)
 
 **File**: `darkbottomline/corrections.py`
@@ -684,6 +693,7 @@ def analyze(input, output, max_events):
 | Modify jet selection | `darkbottomline/objects.py` | `select_jets()` |
 | Modify object cuts (pT, η) | `configs/{year}.yaml` | Object sections |
 | Add correction | `darkbottomline/corrections.py` | `CorrectionManager` class |
+| EWK NLO factors of V+jets | `data/corrections/ewk_nlo.yaml` | `get_ewk_weights()` |
 | Modify weights | `darkbottomline/weights.py` | `WeightCalculator` class |
 | Modify CLI | `darkbottomline/cli.py` | Command functions |
 | Modify processing | `darkbottomline/analyzer.py` | `process()` method |

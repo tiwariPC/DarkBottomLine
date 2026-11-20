@@ -1,0 +1,43 @@
+# Data-driven QCD estimate (min DeltaPhi(jet, MET) extrapolation, Run2 treatment).
+# Used by `darkbottomline estimate-qcd`. See darkbottomline/qcd_estimation.py.
+qcd:
+  enabled: true
+  # method: "tail" = the Run2 / paper method: the tail histogram (QCD CR events above each DeltaPhi threshold) is fitted over
+  # DeltaPhi in [0, fit.fit_range], validated in [fit_range, dphi_cut], and the SR yield is the fit at DeltaPhi = dphi_cut.
+  # "spectrum" = fit of the DeltaPhi spectrum itself, summed above the cut (previous version).
+  method: "tail"
+  output_key: "QCD"          # histogram key written into the region ROOT files (= process_groups label)
+  dphi_cut: 0.5              # the SR/CR DeltaPhi cut: the fit is extrapolated to DeltaPhi > dphi_cut
+  zero_fraction: 0.01        # QCD2D bins with |QCD/(QCD+MC)| <= this are zeroed (Run2)
+  norm_uncertainty: 0.20     # flat lnN on the QCD yield, mirrored by combine.yaml systematics.norm_qcd
+  exclude_mc_groups: ["QCD"] # process groups NOT subtracted from data (the QCD MC itself)
+  # dphi_edges: omitted -> 124 bins of 0.025 up to 3.10 plus [3.10, 3.14] (Run2 binning)
+
+  # Poisson-likelihood fit of p0*exp(p1*x)+p2 to the low-DeltaPhi part of each variable bin.
+  # ranges: [max bin content upper bound, fit upper DeltaPhi]; first matching entry wins (null = anything).
+  # p0_max / p2_max are the Run2 values; p2_max caps the flat floor in counts per DeltaPhi bin and
+  # should be revisited for the Run3 luminosity.
+  fit:
+    p0_max: 20000.0
+    p2_max: 0.1
+    p2_max_total: 0.5          # Run2: the all-bins fit allowed a larger floor
+    fit_range: 0.3             # tail method: the paper fits 0-0.3 and validates 0.3-0.5
+    function: "exp_const"       # "exp": pure exponential (p2 = 0)
+    p1_bounds: [-100.0, -1.0]   # decaying exponential only
+    ranges:
+      - [10, 0.5]
+      - [50, 0.4]
+      - [null, 0.3]
+
+  # region -> fit variable (bin edges come from plotting.yaml variable_bins, matching combine.yaml fit_variable)
+  regions:
+    "1b:SR":        {variable: Recoil}
+    "1b:CR_Wmunu":  {variable: Recoil}
+    "1b:CR_Wenu":   {variable: Recoil}
+    "1b:CR_Zmumu":  {variable: Recoil}
+    "1b:CR_Zee":    {variable: Recoil}
+    "2b:SR":        {variable: costheta_star}
+    "2b:CR_Topmunu": {variable: costheta_star}
+    "2b:CR_Topenu": {variable: costheta_star}
+    "2b:CR_Zmumu":  {variable: costheta_star}
+    "2b:CR_Zee":    {variable: costheta_star}

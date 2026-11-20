@@ -281,6 +281,7 @@ class CorrectionManager:
         self.config = config
         self.corrections = {}
         self._load_corrections()
+        self._ewk_table: Optional[Dict[str, Any]] = self._load_ewk_table()
         self._btag_efficiency_maps: Optional[Dict[str, Any]] = None
         self._btag_efficiency_maps_loaded = False
         # config.corrections.strict (default False, unchanged legacy
@@ -361,6 +362,106 @@ class CorrectionManager:
                             loaded = True
                     if not loaded:
                         logging.warning(f"Failed to load {correction_type} corrections: {e}")
+
+    # ------------------------------------------------------------------
+    # EWK NLO correction of V+jets as a function of the generator-level boson pT
+    # (Run2 EWKfactory_20xx.py getEWKW/getEWKZ). Table: data/corrections/ewk_nlo.yaml,
+    # enabled with corrections.ewkNLO in the year config.
+    # ------------------------------------------------------------------
+    def _load_ewk_table(self) -> Optional[Dict[str, Any]]:
+        """Read corrections.ewkNLO (yaml: samples, syst, edges, w, z); None if not configured or unreadable."""
+        path = self.config.get("corrections", {}).get("ewkNLO")
+        if not path:
+            return None
+        resolved = _resolve_correction_path(str(path))
+        try:
+            import yaml
+            with open(resolved if resolved is not None else path) as f:
+                raw = yaml.safe_load(f)
+            edges = np.asarray(raw["edges"], dtype=float)
+            table = {
+                "edges": edges,
+                "w": np.asarray(raw["w"], dtype=float),
+                "z": np.asarray(raw["z"], dtype=float),
+                "samples": {k: [str(x) for x in v] for k, v in raw["samples"].items()},
+                "lhe_fallback": bool(raw.get("lhe_vpt_fallback", False)),
+                "up": float(raw.get("syst", {}).get("up", 1.0)),
+                "down": float(raw.get("syst", {}).get("down", 1.0)),
+            }
+            for kind in ("w", "z"):
+                if len(table[kind]) != len(edges) + 1:
+                    raise ValueError(f"'{kind}' has {len(table[kind])} values for {len(edges)} edges (need edges + 1)")
+            return table
+        except Exception as exc:
+            self._fallback_or_raise(f"Could not load the EWK NLO table {path}: {exc}", exc)
+            return None
+
+    def _ewk_boson_kind(self) -> Optional[str]:
+        """'w' or 'z' when this run's sample (config.data.sample_name) starts with one of the yaml prefixes, else None."""
+        if self._ewk_table is None:
+            return None
+        data_cfg = self.config.get("data", {})
+        if data_cfg.get("is_data", False):
+            return None
+        name = str(data_cfg.get("sample_name") or "")
+        if not name:
+            return None
+        for kind in ("w", "z"):
+            if any(name.startswith(prefix) for prefix in self._ewk_table["samples"].get(kind, [])):
+                return kind
+        return None
+
+    @staticmethod
+    def _gen_boson_pt(events: ak.Array, kind: str):
+        """pT of the first last-copy generator W ('w': |pdgId| == 24) or Z ('z': pdgId == 23) per event.
+
+        Returns (pt, has_boson) as numpy arrays, or None when the GenPart branches are missing. Works on flat NanoAOD
+        branches (GenPart_pdgId, ...) and on NanoEvents records (events.GenPart). The isLastCopy flag is statusFlags
+        bit 13 (hasFlags is not available on flat arrays).
+        """
+        fields = events.fields
+        if "GenPart_pdgId" in fields and "GenPart_statusFlags" in fields and "GenPart_pt" in fields:
+            pdg, flags, pt = events["GenPart_pdgId"], events["GenPart_statusFlags"], events["GenPart_pt"]
+        elif "GenPart" in fields:
+            gp = events["GenPart"]
+            pdg, flags, pt = gp["pdgId"], gp["statusFlags"], gp["pt"]
+        else:
+            return None
+        target = 24 if kind == "w" else 23
+        last_copy = np.bitwise_and(ak.values_astype(flags, np.int64), 1 << 13) != 0
+        boson_pt = ak.firsts(pt[(abs(pdg) == target) & last_copy])
+        has = ~ak.is_none(boson_pt)
+        return (np.asarray(ak.to_numpy(ak.fill_none(boson_pt, 0.0)), dtype=float),
+                np.asarray(ak.to_numpy(has), dtype=bool))
+
+    def get_ewk_weights(self, events: ak.Array) -> Optional[Dict[str, np.ndarray]]:
+        """EWK NLO factor (central, up, down) per event for W+jets / Z+jets / DY samples, None when it does not apply.
+
+        Applies to MC samples whose name (config.data.sample_name) starts with a prefix of the ewk_nlo.yaml `samples`
+        block; the W table is used for W samples and the Z table for Z and DY samples, looked up in the generator-level
+        boson pT. Events without a generator boson (or a NaN factor) get 1.0 (or, with lhe_vpt_fallback in the yaml, the
+        factor at LHE_Vpt when it is > 0). up/down are the Run2 variation
+        (central x syst.up, central x syst.down).
+        """
+        kind = self._ewk_boson_kind()
+        if kind is None:
+            return None
+        got = self._gen_boson_pt(events, kind)
+        if got is None:
+            self._fallback_or_raise(
+                f"EWK NLO correction needs GenPart_pdgId/statusFlags/pt for sample "
+                f"'{self.config['data'].get('sample_name')}' but they are missing; using weight 1")
+            return None
+        pt, has = got
+        tab = self._ewk_table
+        if tab["lhe_fallback"] and "LHE_Vpt" in events.fields:
+            # events whose GenPart has no last-copy boson (the gamma*/Z is not stored in ~5% of DY events): use LHE_Vpt
+            lhe = np.asarray(ak.to_numpy(ak.fill_none(events["LHE_Vpt"], 0.0)), dtype=float)
+            use = ~has & (lhe > 0)
+            pt, has = np.where(use, lhe, pt), has | use
+        central = tab[kind][np.digitize(pt, tab["edges"])]
+        central = np.where(has & ~np.isnan(central), central, 1.0)
+        return {"central": central, "up": central * tab["up"], "down": central * tab["down"]}
 
     def get_jet_id_mask(self, events: ak.Array) -> Optional[ak.Array]:
         """
@@ -1515,7 +1616,8 @@ class CorrectionManager:
         Compute total event weight and per-systematic up/down variations.
 
         full_event_weight = genweight * weight_pileup * weight_btag * weight_muon
-                            * weight_electron * weight_electronHLT * weight_metHLT
+                            * weight_electron * weight_electronHLT * weight_metHLT * weight_ewk
+                            (weight_ewk = EWK NLO factor, only W+jets / Z+jets / DY samples, see get_ewk_weights)
 
         For each component X:
             weight_XUP   = (full_event_weight / weight_X_central) * weight_X_up
@@ -1647,7 +1749,14 @@ class CorrectionManager:
         else:
             w_met_hlt = w_met_hlt_up = w_met_hlt_down = ones
 
-        sf_weight = w_pu * w_btag * w_muon * w_electron * w_ele_hlt * w_met_hlt
+        # EWK NLO correction of W+jets / Z+jets / DY (generator-level boson pT); ones for every other sample and for data
+        _ewk = self.get_ewk_weights(events)
+        if _ewk is None:
+            w_ewk = w_ewk_up = w_ewk_down = ones
+        else:
+            w_ewk, w_ewk_up, w_ewk_down = (ak.Array(_ewk[k]) for k in ("central", "up", "down"))
+
+        sf_weight = w_pu * w_btag * w_muon * w_electron * w_ele_hlt * w_met_hlt * w_ewk
         full_event_weight = genweight * sf_weight
 
         def _vary(total, central, variation):
@@ -1668,6 +1777,7 @@ class CorrectionManager:
             "weight_electron": w_electron,
             "weight_ele_hlt": w_ele_hlt,
             "weight_met_hlt": w_met_hlt,
+            "weight_ewk": w_ewk,
             "full_event_weight": full_event_weight,
             # full_event_weight with the pileup SF removed (all other SFs kept).
             # For the "no PU reweight" Pileup_nTrueInt cross-check plot.
@@ -1689,6 +1799,8 @@ class CorrectionManager:
             "weight_electronDOWN": _vary(full_event_weight, w_electron, w_electron_down),
             "weight_electronHLTUP": _vary(full_event_weight, w_ele_hlt, w_ele_hlt_up),
             "weight_electronHLTDOWN": _vary(full_event_weight, w_ele_hlt, w_ele_hlt_down),
+            "weight_ewkUP": _vary(full_event_weight, w_ewk, w_ewk_up),
+            "weight_ewkDOWN": _vary(full_event_weight, w_ewk, w_ewk_down),
             "weight_metHLTUP": _vary(full_event_weight, w_met_hlt, w_met_hlt_up),
             "weight_metHLTDOWN": _vary(full_event_weight, w_met_hlt, w_met_hlt_down),
             "weight_pdfUP":   (_fw * pdf_scale["pdf_up"]).astype(np.float32),

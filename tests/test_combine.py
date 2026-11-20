@@ -1287,9 +1287,19 @@ class TestCombineRunner:
         runner = CombineRunner(minimal_combine_config)
         assert runner._resolve_lumi_text("2024") == "109.82 fb^{-1} (2024)"
 
-    def test_resolve_lumi_text_missing_year_returns_empty(self, minimal_combine_config):
+    def test_resolve_lumi_text_multi_era_label_sums_all_eras(self, minimal_combine_config):
+        """A label that is no single era's year (the merged "run3" fit) gets the summed luminosity of every era."""
         runner = CombineRunner(minimal_combine_config)
-        assert runner._resolve_lumi_text("1999") == ""
+        total = 0.0
+        for era in runner.config["eras"]:
+            with open(era["year_config"]) as f:
+                total += float(yaml.safe_load(f)["lumi"])
+        assert runner._resolve_lumi_text("run3") == f"{total:.1f} fb^{{-1}} (run3)"
+
+    def test_resolve_lumi_text_no_lumi_in_any_era_returns_empty(self, minimal_combine_config):
+        runner = CombineRunner(minimal_combine_config)
+        runner.config["eras"] = [{"year": "2024", "year_config": "/nonexistent/year.yaml"}]
+        assert runner._resolve_lumi_text("run3") == ""
 
     def test_run_pulls_cronly_masks_sr_and_skips_diffnuisances(self, minimal_combine_config, tmp_path):
         """CRonly mode must mask SR via --setParameters mask_<bin>=1, derived

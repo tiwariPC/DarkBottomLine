@@ -538,6 +538,37 @@ With `datacard.shape_cleaning.enabled: true` the shapes are cleaned when written
 to `max_rel_shift` (0.5) × nominal. Well-populated bins are untouched (zero bins changed for 2024/2025), so with a full-size MC sample the
 option does nothing. It is off by default; the number of changed bins is logged for every shapes file.
 
+## Data-driven QCD (`estimate-qcd`)
+
+QCD is estimated from data by extrapolating in min Δφ(jet, MET) (Run2 bbDM treatment). For each region of
+`configs/qcd.yaml` the region cuts are applied **without** the `DeltaPhi` cut, data − MC (all background
+groups except `QCD`) is filled in a Δφ × fit-variable histogram, and each variable bin is fitted at low Δφ
+with `p0·exp(p1·x)+p2` (Poisson likelihood) and extrapolated to Δφ > 0.5. The yield error is the fit-covariance
+propagation and becomes the bin variance of the `QCD` histogram; `combine.yaml` adds a flat 20% `norm_qcd`.
+
+```bash
+darkbottomline estimate-qcd --input <eventselection_dir> --config configs/2024.yaml \
+    --xsection-json data/cross-section/xsection_background_run3.json \
+    --output outputs/qcd/2024 --region-root-dir outputs/region_plots/<version>/root
+```
+
+Run it after region-analysis plots and before `make-datacard`: with `--region-root-dir` the estimate replaces the
+`QCD` key (and its share of `TotalBkg`) in each `hist_<cat>_<region>_<var>_log.root`. Set `enabled: false` on the
+`qcd` process in `combine.yaml` to produce datacards without it. Fit ranges and parameter caps (Run2 values) are in
+`configs/qcd.yaml`; `p2_max` should be revisited for the Run3 luminosity.
+
+## EWK NLO correction (W+jets, Z+jets, DY)
+
+The Run2 electroweak NLO correction (`getEWKW` / `getEWKZ` of `EWKfactory_2018.py`, 24 bins of generator-level boson pT) is applied as an
+event weight in `CorrectionManager.compute_event_weights`, so it is part of `full_event_weight`. The tables are in
+`data/corrections/ewk_nlo.yaml` (generated from the Run2 functions), enabled per year with `corrections.ewkNLO`.
+
+- **Samples:** by name prefix, as in Run2 (set in the yaml): `WtoLNu` gets the W table, `DYto2L` and `Zto2Nu` the Z table. Other samples and data are not corrected.
+- **Boson pT:** the first last-copy generator W (`|pdgId| == 24`) or Z (`pdgId == 23`) in `GenPart` (`statusFlags` bit 13). Events without one get 1.0;
+  `lhe_vpt_fallback: true` uses `LHE_Vpt` for them (about 5% of the DY events have no Z stored in `GenPart`).
+- **Systematic:** `weight_ewkUP` / `weight_ewkDOWN` = factor x 1.5 / x 0.5 (Run2), the `ewk` shape nuisance `CMS_ewk_13p6TeV` on wjets, zjets and dyjets in `configs/combine.yaml`.
+- The weight is computed at the event-selection stage, so the W, Z and DY samples must be re-run through event-selection for it to take effect.
+
 ## SR Blinding
 
 | Flag           | SR behavior                                    | CR behavior       |
