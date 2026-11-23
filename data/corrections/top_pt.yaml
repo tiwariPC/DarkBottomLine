@@ -1,0 +1,20 @@
+# Top pT reweighting of ttbar (TOP-23-008, Sec. 5.7). Used by CorrectionManager.get_top_pt_weights
+# (darkbottomline/corrections.py); enabled per year with corrections.topPt in configs/<year>.yaml.
+
+# Applied to MC samples whose name (config.data.sample_name) starts with one of these prefixes. Other samples and data: weight 1.
+samples: ["TTto2L2Nu", "TTtoLNu2Q", "TTto4Q"]
+
+# 13 TeV NNLO QCD + NLO EW over NLO POWHEG (CMS TopPtReweighting twiki, AN eq. 3):
+#   SF_nnlo(pT) = a * exp(b * pT) + c * pT + d
+nnlo: {a: 0.103, b: -0.0118, c: -0.000134, d: 0.973}
+
+# 13 -> 13.6 TeV extrapolation: fit of the 13.6 / 13 TeV top pT ratio (AN eq. 4, Fig. 25). It is a ratio ~ 1, so it multiplies SF_nnlo:
+#   SF_ext(pT) = p0 + p1 * pT
+ext: {p0: 0.991, p1: 0.000075}
+
+# Per top (and antitop): SF(t) = SF_nnlo * SF_ext, evaluated at min(pT, pt_max) (twiki cap; the AN does not mention it).
+# Event weight = sqrt(SF(t) * SF(tbar)). Events without a gen top or antitop in GenPart get 1.0.
+pt_max: 500.0
+
+# Systematic (AN Sec. 6.2): difference to the uncorrected shape, symmetrised around the nominal weight w:
+#   down = 1 (no reweighting), up = 2w - 1. Hard-coded in get_top_pt_weights (weight_topptUP / weight_topptDOWN).

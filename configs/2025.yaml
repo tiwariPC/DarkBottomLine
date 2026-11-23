@@ -19,6 +19,7 @@ one_mc_for_all:
 corrections:
    pileup: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_puWeights.json.gz
    ewkNLO: data/corrections/ewk_nlo.yaml   # EWK NLO factor of W+jets / Z+jets / DY vs gen boson pT (see the file header)
+   topPt: data/corrections/top_pt.yaml   # top pT reweighting of ttbar (TOP-23-008 Sec. 5.7, see the file header)
    pileup_name: "Collisions25_goldenJSON"
    btagSF: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_btagging.json.gz
    muonSF_highPT: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_muon_HighPt.json.gz

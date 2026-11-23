@@ -2648,6 +2648,7 @@ class PlotManager:
                     "weight_electronHLTUP", "weight_electronHLTDOWN",
                     "weight_metHLTUP", "weight_metHLTDOWN",
                     "weight_ewkUP", "weight_ewkDOWN",
+                    "weight_topptUP", "weight_topptDOWN",
                     "weight_pdfUP", "weight_pdfDOWN",
                     "weight_scaleUP", "weight_scaleDOWN",
                 ]
@@ -4157,6 +4158,7 @@ class PlotManager:
                     "weight_electronHLTUP", "weight_electronHLTDOWN",
                     "weight_metHLTUP", "weight_metHLTDOWN",
                     "weight_ewkUP", "weight_ewkDOWN",
+                    "weight_topptUP", "weight_topptDOWN",
                     "weight_pdfUP", "weight_pdfDOWN",
                     "weight_scaleUP", "weight_scaleDOWN",
                 ]

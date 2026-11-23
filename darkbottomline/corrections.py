@@ -282,6 +282,7 @@ class CorrectionManager:
         self.corrections = {}
         self._load_corrections()
         self._ewk_table: Optional[Dict[str, Any]] = self._load_ewk_table()
+        self._top_pt_cfg: Optional[Dict[str, Any]] = self._load_top_pt_config()
         self._btag_efficiency_maps: Optional[Dict[str, Any]] = None
         self._btag_efficiency_maps_loaded = False
         # config.corrections.strict (default False, unchanged legacy
@@ -462,6 +463,90 @@ class CorrectionManager:
         central = tab[kind][np.digitize(pt, tab["edges"])]
         central = np.where(has & ~np.isnan(central), central, 1.0)
         return {"central": central, "up": central * tab["up"], "down": central * tab["down"]}
+
+    # ------------------------------------------------------------------
+    # Top pT reweighting of ttbar (TOP-23-008 Sec. 5.7): NNLO QCD + NLO EW / NLO POWHEG fit at 13 TeV times the
+    # 13 -> 13.6 TeV extrapolation, per top and antitop. Parameters: data/corrections/top_pt.yaml,
+    # enabled with corrections.topPt in the year config.
+    # ------------------------------------------------------------------
+    def _load_top_pt_config(self) -> Optional[Dict[str, Any]]:
+        """Read corrections.topPt (yaml: samples, nnlo, ext, pt_max); None if not configured or unreadable."""
+        path = self.config.get("corrections", {}).get("topPt")
+        if not path:
+            return None
+        resolved = _resolve_correction_path(str(path))
+        try:
+            import yaml
+            with open(resolved if resolved is not None else path) as f:
+                raw = yaml.safe_load(f)
+            return {
+                "samples": [str(x) for x in raw["samples"]],
+                "nnlo": {k: float(raw["nnlo"][k]) for k in ("a", "b", "c", "d")},
+                "ext": {k: float(raw["ext"][k]) for k in ("p0", "p1")},
+                "pt_max": float(raw.get("pt_max", 500.0)),
+            }
+        except Exception as exc:
+            self._fallback_or_raise(f"Could not load the top pT reweighting config {path}: {exc}", exc)
+            return None
+
+    def _top_pt_applies(self) -> bool:
+        """True for MC whose sample name (config.data.sample_name) starts with one of the yaml `samples` prefixes."""
+        if self._top_pt_cfg is None:
+            return False
+        data_cfg = self.config.get("data", {})
+        if data_cfg.get("is_data", False):
+            return False
+        name = str(data_cfg.get("sample_name") or "")
+        return bool(name) and any(name.startswith(p) for p in self._top_pt_cfg["samples"])
+
+    @staticmethod
+    def _gen_top_pts(events: ak.Array):
+        """pT of the first last-copy generator top (pdgId 6) and antitop (-6) per event.
+
+        Returns (pt_top, pt_antitop, has_both) as numpy arrays, or None when the GenPart branches are missing.
+        Same GenPart access as _gen_boson_pt (flat NanoAOD branches or NanoEvents records; isLastCopy = statusFlags
+        bit 13). The AN extrapolation fit used status-62 tops; the last copy is used here, as for the EWK correction.
+        """
+        fields = events.fields
+        if "GenPart_pdgId" in fields and "GenPart_statusFlags" in fields and "GenPart_pt" in fields:
+            pdg, flags, pt = events["GenPart_pdgId"], events["GenPart_statusFlags"], events["GenPart_pt"]
+        elif "GenPart" in fields:
+            gp = events["GenPart"]
+            pdg, flags, pt = gp["pdgId"], gp["statusFlags"], gp["pt"]
+        else:
+            return None
+        last_copy = np.bitwise_and(ak.values_astype(flags, np.int64), 1 << 13) != 0
+        top = ak.firsts(pt[(pdg == 6) & last_copy])
+        anti = ak.firsts(pt[(pdg == -6) & last_copy])
+        has = ~ak.is_none(top) & ~ak.is_none(anti)
+        to_np = lambda a: np.asarray(ak.to_numpy(ak.fill_none(a, 0.0)), dtype=float)
+        return to_np(top), to_np(anti), np.asarray(ak.to_numpy(has), dtype=bool)
+
+    def get_top_pt_weights(self, events: ak.Array) -> Optional[Dict[str, np.ndarray]]:
+        """Top pT weight (central, up, down) per event for ttbar samples, None when it does not apply.
+
+        SF(t) = SF_nnlo(pT) * SF_ext(pT) with pT capped at pt_max; central = sqrt(SF(t) * SF(tbar)). Events without a
+        generator top and antitop get 1.0. Uncertainty (AN Sec. 6.2): down = 1 (uncorrected), up = 2 * central - 1
+        (the difference to the uncorrected shape, symmetrised around the nominal).
+        """
+        if not self._top_pt_applies():
+            return None
+        got = self._gen_top_pts(events)
+        if got is None:
+            self._fallback_or_raise(
+                f"Top pT reweighting needs GenPart_pdgId/statusFlags/pt for sample "
+                f"'{self.config['data'].get('sample_name')}' but they are missing; using weight 1")
+            return None
+        pt_t, pt_tbar, has = got
+        cfg = self._top_pt_cfg
+        n, e = cfg["nnlo"], cfg["ext"]
+
+        def sf(pt):
+            x = np.minimum(pt, cfg["pt_max"])
+            return (n["a"] * np.exp(n["b"] * x) + n["c"] * x + n["d"]) * (e["p0"] + e["p1"] * x)
+
+        central = np.where(has, np.sqrt(sf(pt_t) * sf(pt_tbar)), 1.0)
+        return {"central": central, "up": 2.0 * central - 1.0, "down": np.ones_like(central)}
 
     def get_jet_id_mask(self, events: ak.Array) -> Optional[ak.Array]:
         """
@@ -1618,6 +1703,7 @@ class CorrectionManager:
         full_event_weight = genweight * weight_pileup * weight_btag * weight_muon
                             * weight_electron * weight_electronHLT * weight_metHLT * weight_ewk
                             (weight_ewk = EWK NLO factor, only W+jets / Z+jets / DY samples, see get_ewk_weights)
+                            * weight_toppt (top pT reweighting, ttbar only, see get_top_pt_weights)
 
         For each component X:
             weight_XUP   = (full_event_weight / weight_X_central) * weight_X_up
@@ -1756,7 +1842,14 @@ class CorrectionManager:
         else:
             w_ewk, w_ewk_up, w_ewk_down = (ak.Array(_ewk[k]) for k in ("central", "up", "down"))
 
-        sf_weight = w_pu * w_btag * w_muon * w_electron * w_ele_hlt * w_met_hlt * w_ewk
+        # Top pT reweighting of ttbar (AN Sec. 5.7); ones for every other sample and for data
+        _tpt = self.get_top_pt_weights(events)
+        if _tpt is None:
+            w_toppt = w_toppt_up = w_toppt_down = ones
+        else:
+            w_toppt, w_toppt_up, w_toppt_down = (ak.Array(_tpt[k]) for k in ("central", "up", "down"))
+
+        sf_weight = w_pu * w_btag * w_muon * w_electron * w_ele_hlt * w_met_hlt * w_ewk * w_toppt
         full_event_weight = genweight * sf_weight
 
         def _vary(total, central, variation):
@@ -1778,6 +1871,7 @@ class CorrectionManager:
             "weight_ele_hlt": w_ele_hlt,
             "weight_met_hlt": w_met_hlt,
             "weight_ewk": w_ewk,
+            "weight_toppt": w_toppt,
             "full_event_weight": full_event_weight,
             # full_event_weight with the pileup SF removed (all other SFs kept).
             # For the "no PU reweight" Pileup_nTrueInt cross-check plot.
@@ -1801,6 +1895,8 @@ class CorrectionManager:
             "weight_electronHLTDOWN": _vary(full_event_weight, w_ele_hlt, w_ele_hlt_down),
             "weight_ewkUP": _vary(full_event_weight, w_ewk, w_ewk_up),
             "weight_ewkDOWN": _vary(full_event_weight, w_ewk, w_ewk_down),
+            "weight_topptUP": _vary(full_event_weight, w_toppt, w_toppt_up),
+            "weight_topptDOWN": _vary(full_event_weight, w_toppt, w_toppt_down),
             "weight_metHLTUP": _vary(full_event_weight, w_met_hlt, w_met_hlt_up),
             "weight_metHLTDOWN": _vary(full_event_weight, w_met_hlt, w_met_hlt_down),
             "weight_pdfUP":   (_fw * pdf_scale["pdf_up"]).astype(np.float32),

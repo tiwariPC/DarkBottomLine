@@ -5,6 +5,7 @@ lumi: 27.64   # fb^-1
 corrections:
    pileup: data/corrections/2023/Run3-22EFGSep23-Summer22EE-NanoAODv12_puWeights.json.gz
    ewkNLO: data/corrections/ewk_nlo.yaml   # EWK NLO factor of W+jets / Z+jets / DY vs gen boson pT (see the file header)
+   topPt: data/corrections/top_pt.yaml   # top pT reweighting of ttbar (TOP-23-008 Sec. 5.7, see the file header)
    pileup_name: "Collisions2023_355100_357900_eraBCD_GoldenJson"
    btagSF: data/corrections/2023/Run3-22EFGSep23-Summer22EE-NanoAODv12_btagging.json.gz
    muonSF_highPT: data/corrections/2023/Run3-22EFGSep23-Summer22EE-NanoAODv12_muon_HighPt.json.gz

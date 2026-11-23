@@ -54,6 +54,7 @@ PROCS = [
     (("SMHiggs",), "SM Higgs", "#b9ac70"),
 ]
 OTHER = ("Other", "#808080")
+CR_FIRST_CENTERS = (180.0, 180.0)   # rotation of the left and right CR pie (the arrow tails are restricted to the CR's own process slice, see plan_arrows)
 
 # category -> (fit variable, [(panel title, regions, process that defines the CR)])
 CATEGORIES = {
@@ -186,24 +187,32 @@ def rim(centre, radius, deg):
     return np.array([centre[0] + radius * math.cos(math.radians(deg)), centre[1] + radius * math.sin(math.radians(deg))])
 
 
-def arrow_points(kind, tail_deg, tip_deg, off, cr_pie, sr_pie):
-    """Control points (inches) of one arrow: left = down then right, right = down then left."""
-    tail, tip = rim(*cr_pie, tail_deg), rim(sr_pie[0], 0.965 * sr_pie[1], tip_deg)
+def arrow_points(kind, tail_deg, tip_deg, off, cr_pie, sr_pie, lead=0.35):
+    """Points (inches) of one arrow: a cubic Bezier (left = down then right, right = down then left) ending in a straight horizontal
+    lead-in of length `lead` to the tip, so the shaft stays clear of the two arms of the head. Returns [p0, p1, p2, B, tip]."""
+    # the tail starts just outside the CR pie; the tip touches the rim of its slice in the SR pie (the head's arms stay outside the pie)
+    tail, tip = rim(cr_pie[0], 1.05 * cr_pie[1], tail_deg), rim(sr_pie[0], 1.0 * sr_pie[1], tip_deg)
     if kind == "left":
+        b = tip - np.array([lead, 0.0])
         xv = tail[0] - off
-        return [tail, np.array([xv, tail[1] - 0.55 * (tail[1] - tip[1])]), np.array([xv + 0.5 * (tip[0] - xv), tip[1]]), tip]
+        return [tail, np.array([xv, tail[1] - 0.55 * (tail[1] - b[1])]), np.array([xv + 0.5 * (b[0] - xv), b[1]]), b, tip]
+    b = tip + np.array([lead, 0.0])
     xv = tail[0] + off
-    return [tail, np.array([xv, tail[1] - 0.5 * (tail[1] - tip[1])]), np.array([tip[0] + 0.5 * (xv - tip[0]), tip[1]]), tip]
+    return [tail, np.array([xv, tail[1] - 0.5 * (tail[1] - b[1])]), np.array([b[0] + 0.5 * (xv - b[0]), b[1]]), b, tip]
 
 
-def bezier(pts4, n=100):
-    p0, p1, p2, p3 = (np.asarray(p, dtype=float) for p in pts4)
+def bezier(pts, n=100):
+    """Cubic Bezier through the first four points, plus (with a fifth point) a straight segment from the fourth to the fifth."""
+    p0, p1, p2, p3 = (np.asarray(p, dtype=float) for p in pts[:4])
     t = np.linspace(0.0, 1.0, n)[:, None]
-    return (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3 * p3
+    curve = (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3 * p3
+    if len(pts) > 4:
+        curve = np.vstack([curve, p3 + (np.asarray(pts[4], dtype=float) - p3) * np.linspace(0.0, 1.0, 12)[1:, None]])
+    return curve
 
 
 def chevron(pts4, head_len=0.34, head_deg=38.0):
-    p2, p3 = np.asarray(pts4[2], dtype=float), np.asarray(pts4[3], dtype=float)
+    p2, p3 = np.asarray(pts4[-2], dtype=float), np.asarray(pts4[-1], dtype=float)
     back = -(p3 - p2) / np.hypot(*(p3 - p2))
     segs = []
     for sign in (+1, -1):
@@ -213,16 +222,30 @@ def chevron(pts4, head_len=0.34, head_deg=38.0):
     return segs
 
 
+def _arrow_axes(fig, zorder):
+    """Full-figure axes whose data coordinates are inches. Artists on these axes move with the pies when the figure is saved with a
+    tight bounding box (artists on fig.dpi_scale_trans do not, which displaced the arrows)."""
+    cache = fig.__dict__.setdefault("_arrow_axes_cache", {})
+    if zorder not in cache:
+        w_in, h_in = fig.get_size_inches()
+        ax = fig.add_axes([0, 0, 1, 1], zorder=zorder)
+        ax.set_xlim(0, w_in)
+        ax.set_ylim(0, h_in)
+        ax.axis("off")
+        cache[zorder] = ax
+    return cache[zorder]
+
+
 def path_arrow(fig, pts4, c0, c1, width_pt=8.0):
-    """Arrow along a cubic Bezier with an open chevron head; the colour fades from c0 (tail) to c1 (head)."""
+    """Arrow along a cubic Bezier (+ straight lead-in) with an open chevron head; the colour fades from c0 (tail) to c1 (head).
+    The shaft is drawn under the pies, the head above them."""
     pts = bezier(pts4, 120)
     segs = [[pts[i], pts[i + 1]] for i in range(len(pts) - 1)]
     a, b = np.array(to_rgb(c0)), np.array(to_rgb(c1))
     cols = [tuple(a + (b - a) * (i / (len(segs) - 1))) for i in range(len(segs))]
-    fig.add_artist(LineCollection(segs, colors=cols, linewidths=width_pt, capstyle="round",
-                                  transform=fig.dpi_scale_trans, zorder=-1))
-    fig.add_artist(LineCollection(chevron(pts4), colors=[c1, c1], linewidths=width_pt, capstyle="round",
-                                  transform=fig.dpi_scale_trans, zorder=10))
+    under, over = _arrow_axes(fig, -1), _arrow_axes(fig, 10)
+    under.add_collection(LineCollection(segs, colors=cols, linewidths=width_pt, capstyle="round"))
+    over.add_collection(LineCollection(chevron(pts4), colors=[c1, c1], linewidths=width_pt, capstyle="round"))
 
 
 class Obstacles:
@@ -242,7 +265,7 @@ class Obstacles:
                 x0 = px if side > 0 else px - w
                 self.rects.append((x0, py - h / 2, x0 + w, py + h / 2))
                 a, b = np.array([cx + radius * math.cos(d["mid"]), cy + radius * math.sin(d["mid"])]), np.array([cx + 0.97 * px - 0.97 * cx + 0.03 * cx, py])
-                self.leaders.append(a[None, :] + (np.array([px, py]) - a)[None, :] * np.linspace(0, 1, 8)[:, None])
+                self.leaders.append(a[None, :] + (np.array([px, py]) - a)[None, :] * np.linspace(0, 1, 16)[:, None])
         self.rects = np.array(self.rects)
         self.leaders = np.vstack(self.leaders)
 
@@ -254,19 +277,32 @@ class Obstacles:
                   (pts[:, None, 1] > self.rects[None, :, 1] - pad) & (pts[:, None, 1] < self.rects[None, :, 3] + pad))
         c = 10.0 * inside.sum()
         d = np.hypot(pts[:, None, 0] - self.leaders[None, :, 0], pts[:, None, 1] - self.leaders[None, :, 1]).min(axis=1)
-        c += 4.0 * (d < 0.09).sum()
+        c += 6.0 * (d < 0.2).sum()   # clearance to leader lines: the arrow is ~0.11 in thick and its head has two arms
         for centre, radius in self.discs:
             dist = np.hypot(pts[:, 0] - centre[0], pts[:, 1] - centre[1])
             c += 10.0 * (dist < radius - 0.1).sum()
-        tail, tip = np.asarray(pts4[0]), np.asarray(pts4[3])
+        tail, tip = np.asarray(pts4[0]), np.asarray(pts4[-1])
         if tip[1] > tail[1] - 0.3:
             c += 500.0
-        return c + 0.05 * float(np.hypot(*np.diff(shaft, axis=0).T).sum())
+        seg = np.diff(shaft, axis=0)
+        ds = np.hypot(seg[:, 0], seg[:, 1]) + 1e-9
+        ang = np.unwrap(np.arctan2(seg[:, 1], seg[:, 0]))
+        kappa = np.abs(np.diff(ang)) / (0.5 * (ds[1:] + ds[:-1]))       # curvature (1/inch) along the shaft
+        c += 6.0 * float(np.clip(kappa - 1.6, 0.0, None).sum()) / 10.0   # a turn tighter than ~0.6 in radius looks like a corner
+        return c + 0.05 * float(ds.sum())
 
 
-def plan_arrows(sr_items, cr_pie_specs, sr_pie, sr_spec, left_name, right_name, optimize):
+def plan_arrows(sr_items, cr_pie_specs, sr_pie, sr_spec, left_name, right_name, optimize, cr_names=(None, None)):
     """Pick the SR rotation and the arrow geometry with the lowest overlap cost.
     Returns (first_center, left_params, right_params) with params = (tail_deg, tip_deg, off)."""
+    def tails_in_slice(layout, name, cands):
+        """Tail angles (deg) that lie inside the slice `name` of a CR pie (with a margin), so the arrow starts from the CR's own process."""
+        d = next((x for x in layout if x["name"] == name), None)
+        if d is None:
+            return list(cands)
+        ok = [a for a in cands if any(d["t1"] + 5.0 <= a + 360.0 * k <= d["t2"] - 5.0 for k in (-1, 0, 1, 2))]
+        return ok or list(cands)
+
     best = None
     centers = [165.0, 180.0, 195.0, 210.0, 225.0, 240.0] if optimize else [195.0]
     for fc in centers:
@@ -282,19 +318,19 @@ def plan_arrows(sr_items, cr_pie_specs, sr_pie, sr_spec, left_name, right_name, 
             tip_a = tip + 360.0 * round((0.5 * (L["t1"] + L["t2"]) - tip) / 360.0)
             if not (L["t1"] + 0.05 * (L["t2"] - L["t1"]) <= tip_a <= L["t2"] - 0.05 * (L["t2"] - L["t1"])):
                 continue
-            for tail in (215.0, 235.0, 255.0) if optimize else (235.0,):
-                for off in (0.7, 1.0, 1.3) if optimize else (0.55,):
+            for tail in tails_in_slice(cr_pie_specs[0][1], cr_names[0], range(195, 281, 10)) if optimize else (235.0,):
+                for off in (0.7, 1.0, 1.3, 1.7, 2.2) if optimize else (0.55,):
                     lefts.append(((tail, tip_a, off),
                                   obs.cost(arrow_points("left", tail, tip_a, off, cr_pie_specs[0][0], sr_pie), None)
                                   + 0.3 * abs(tip - 180.0) / 10.0))
         rights = []
-        for frac in (0.15, 0.25, 0.35, 0.5, 0.65) if optimize else (0.2,):
+        for frac in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8) if optimize else (0.2,):
             tip_a = R["t1"] + frac * (R["t2"] - R["t1"])
-            for tail in (270.0, 285.0, 300.0, 315.0) if optimize else (285.0,):
-                for off in (0.6, 0.9, 1.2) if optimize else (0.6,):
+            for tail in tails_in_slice(cr_pie_specs[1][1], cr_names[1], range(255, 346, 10)) if optimize else (285.0,):
+                for off in (0.6, 0.9, 1.2, 1.6, 2.0) if optimize else (0.6,):
                     rights.append(((tail, tip_a, off),
                                    obs.cost(arrow_points("right", tail, tip_a, off, cr_pie_specs[1][0], sr_pie), None)
-                                   + 3.0 * abs(frac - 0.35)))
+                                   + 1.0 * abs(frac - 0.35)))
         if not lefts or not rights:
             continue
         bl, br = min(lefts, key=lambda t: t[1]), min(rights, key=lambda t: t[1])
@@ -319,7 +355,7 @@ def artist_bbox_inches(fig, pad=0.04):
     return Bbox.from_extents(x0 / fig.dpi - pad, y0 / fig.dpi - pad, x1 / fig.dpi + pad, y1 / fig.dpi + pad)
 
 
-def make_figure(cat, roots, label, outdir, min_frac, xkcd, optimize=True):
+def make_figure(cat, roots, label, outdir, min_frac, xkcd, optimize=True, font=None):
     var, crs = CATEGORIES[cat]
     sr = region_yields(roots, cat, ["SR"], var)
     cr_yields = [region_yields(roots, cat, regs, var) for _, regs, _ in crs]
@@ -328,12 +364,15 @@ def make_figure(cat, roots, label, outdir, min_frac, xkcd, optimize=True):
     sr_spec = dict(title_fs=27, name_fs=15, pct_fs=13)
     cr_items = [slices(y, c[2], min_frac) for y, c in zip(cr_yields, crs)]
     sr_items = slices(sr, "Zto2NuJets", min_frac, last_key=crs[1][2])
-    cr_layouts = [pie_layout(it, r, 10, 180.0) for it, (_, r) in zip(cr_items, cr_pies)]
+    cr_layouts = [pie_layout(it, r, 10, fcc) for it, (_, r), fcc in zip(cr_items, cr_pies, CR_FIRST_CENTERS)]
     left_name, right_name = PROCS[pidx("Zto2NuJets")][1], PROCS[pidx(crs[1][2])][1]
     fc, lp, rp = plan_arrows(sr_items, [(cp, lay, c[0], 19, 10) for cp, lay, c in zip(cr_pies, cr_layouts, crs)],
-                             sr_pie, sr_spec, left_name, right_name, optimize)
+                             sr_pie, sr_spec, left_name, right_name, optimize,
+                             cr_names=(PROCS[pidx(crs[0][2])][1], PROCS[pidx(crs[1][2])][1]))
     sr_layout = pie_layout(sr_items, sr_pie[1], sr_spec["name_fs"], fc)
-    with (plt.xkcd() if xkcd else contextlib.nullcontext()):
+    font_rc = ({"font.family": font, "mathtext.fontset": "custom", "mathtext.rm": font, "mathtext.it": f"{font}:italic",
+                "mathtext.bf": f"{font}:bold"} if font else {})
+    with (plt.xkcd() if xkcd else contextlib.nullcontext()), plt.rc_context(font_rc):
         fig = plt.figure(figsize=(9.0, 7.6))
         for (centre, r), lay, c in zip(cr_pies, cr_layouts, crs):
             draw_pie(fig, centre, r, lay, c[0], 19, 10, 9)
@@ -358,7 +397,9 @@ def make_figure(cat, roots, label, outdir, min_frac, xkcd, optimize=True):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--base", required=True, help="Directory holding <year>/region_incl/root")
+    ap.add_argument("--base", required=True, help="Directory holding <year>/<region-dir>/root")
+    ap.add_argument("--region-dir", default="region_incl",
+                    help="name of the region-analysis directory of each year (e.g. region_incl_qcd for the data-driven QCD set)")
     ap.add_argument("--years", nargs="+", default=["2024", "2025", "2026"])
     ap.add_argument("--outdir", default="outputs/region_pies")
     ap.add_argument("--plot-config", default="configs/plotting.yaml",
@@ -366,13 +407,14 @@ def main():
     ap.add_argument("--min-frac", type=float, default=0.015,
                     help="slices below this fraction of a pie are merged into 'Other' (0 = show every group)")
     ap.add_argument("--no-xkcd", action="store_true", help="plain matplotlib style instead of xkcd")
+    ap.add_argument("--font", default=None, help='font family for all text, e.g. "Comic Sans MS" (with --no-xkcd: that font, no hand-drawn effect)')
     ap.add_argument("--no-optimize", action="store_true", help="fixed layout instead of the per-plot optimisation")
     ap.add_argument("--categories", nargs="+", default=["1b", "2b"], choices=list(CATEGORIES))
     args = ap.parse_args()
 
     load_colours(args.plot_config)
     base = Path(args.base)
-    roots = {y: base / y / "region_incl" / "root" for y in args.years}
+    roots = {y: base / y / args.region_dir / "root" for y in args.years}
     outdir = Path(args.outdir)
     sets = [(y, [roots[y]]) for y in args.years]
     if len(args.years) > 1:
@@ -381,7 +423,7 @@ def main():
     summary = {}
     for label, rs in sets:
         for cat in args.categories:
-            summary[f"{label}_{cat}"] = make_figure(cat, rs, label, outdir, args.min_frac, not args.no_xkcd, not args.no_optimize)
+            summary[f"{label}_{cat}"] = make_figure(cat, rs, label, outdir, args.min_frac, not args.no_xkcd, not args.no_optimize, args.font)
             print(f"wrote {outdir}/composition_{cat}_{label}.png")
     (outdir / "composition_fractions.json").write_text(json.dumps(summary, indent=1))
     with open(outdir / "composition_fractions.csv", "w", newline="") as fh:

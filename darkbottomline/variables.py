@@ -531,6 +531,7 @@ _SCALAR_BRANCHES: Dict[str, Any] = {
     'weight_muon': np.float32, 'weight_electron': np.float32,
     'weight_ele_hlt': np.float32, 'weight_met_hlt': np.float32,
     'weight_ewk': np.float32, 'weight_ewkUP': np.float32, 'weight_ewkDOWN': np.float32,
+    'weight_toppt': np.float32, 'weight_topptUP': np.float32, 'weight_topptDOWN': np.float32,
     'weight_pdfUP': np.float32, 'weight_pdfDOWN': np.float32,
     'weight_scaleUP': np.float32, 'weight_scaleDOWN': np.float32,
     'pass_met_trigger': np.int32,
