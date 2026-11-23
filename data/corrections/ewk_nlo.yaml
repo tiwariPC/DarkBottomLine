@@ -14,8 +14,9 @@ samples:
 # in GenPart (only the lepton pair); those events get 1.0 unless this is true, which then uses LHE_Vpt (> 0) for them.
 lhe_vpt_fallback: false
 
-# Run2 variation: weightEWK_up = 1.5 x weightEWK, weightEWK_down = 0.5 x weightEWK (bbMETAnalyzer.py).
-syst: {up: 1.5, down: 0.5}
+# Systematic: +/-100% of the correction (1 - kappa), symmetric around the nominal kappa, same scheme as the top pT weight:
+#   weight_ewkDOWN = 1 (correction switched off), weight_ewkUP = 2 * kappa - 1. Hard-coded in get_ewk_weights.
+# (The Run2 bbMET variation, a flat x1.5 / x0.5 of the weight, is much larger than the correction itself and has no shape.)
 
 edges: [170, 200, 230, 260, 290, 320, 350, 390, 430, 470, 510, 550, 590, 640, 690, 740, 790, 840, 900, 960, 1020, 1090, 1160]
 

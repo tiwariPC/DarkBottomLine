@@ -370,7 +370,7 @@ class CorrectionManager:
     # enabled with corrections.ewkNLO in the year config.
     # ------------------------------------------------------------------
     def _load_ewk_table(self) -> Optional[Dict[str, Any]]:
-        """Read corrections.ewkNLO (yaml: samples, syst, edges, w, z); None if not configured or unreadable."""
+        """Read corrections.ewkNLO (yaml: samples, edges, w, z); None if not configured or unreadable."""
         path = self.config.get("corrections", {}).get("ewkNLO")
         if not path:
             return None
@@ -386,8 +386,6 @@ class CorrectionManager:
                 "z": np.asarray(raw["z"], dtype=float),
                 "samples": {k: [str(x) for x in v] for k, v in raw["samples"].items()},
                 "lhe_fallback": bool(raw.get("lhe_vpt_fallback", False)),
-                "up": float(raw.get("syst", {}).get("up", 1.0)),
-                "down": float(raw.get("syst", {}).get("down", 1.0)),
             }
             for kind in ("w", "z"):
                 if len(table[kind]) != len(edges) + 1:
@@ -441,8 +439,8 @@ class CorrectionManager:
         Applies to MC samples whose name (config.data.sample_name) starts with a prefix of the ewk_nlo.yaml `samples`
         block; the W table is used for W samples and the Z table for Z and DY samples, looked up in the generator-level
         boson pT. Events without a generator boson (or a NaN factor) get 1.0 (or, with lhe_vpt_fallback in the yaml, the
-        factor at LHE_Vpt when it is > 0). up/down are the Run2 variation
-        (central x syst.up, central x syst.down).
+        factor at LHE_Vpt when it is > 0). The uncertainty is +/-100% of the correction, symmetric around the nominal:
+        down = 1 (correction switched off), up = 2 * central - 1 (events without a boson stay at 1).
         """
         kind = self._ewk_boson_kind()
         if kind is None:
@@ -462,7 +460,7 @@ class CorrectionManager:
             pt, has = np.where(use, lhe, pt), has | use
         central = tab[kind][np.digitize(pt, tab["edges"])]
         central = np.where(has & ~np.isnan(central), central, 1.0)
-        return {"central": central, "up": central * tab["up"], "down": central * tab["down"]}
+        return {"central": central, "up": 2.0 * central - 1.0, "down": np.ones_like(central)}
 
     # ------------------------------------------------------------------
     # Top pT reweighting of ttbar (TOP-23-008 Sec. 5.7): NNLO QCD + NLO EW / NLO POWHEG fit at 13 TeV times the

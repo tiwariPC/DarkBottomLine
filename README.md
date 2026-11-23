@@ -566,7 +566,7 @@ event weight in `CorrectionManager.compute_event_weights`, so it is part of `ful
 - **Samples:** by name prefix, as in Run2 (set in the yaml): `WtoLNu` gets the W table, `DYto2L` and `Zto2Nu` the Z table. Other samples and data are not corrected.
 - **Boson pT:** the first last-copy generator W (`|pdgId| == 24`) or Z (`pdgId == 23`) in `GenPart` (`statusFlags` bit 13). Events without one get 1.0;
   `lhe_vpt_fallback: true` uses `LHE_Vpt` for them (about 5% of the DY events have no Z stored in `GenPart`).
-- **Systematic:** `weight_ewkUP` / `weight_ewkDOWN` = factor x 1.5 / x 0.5 (Run2), the `ewk` shape nuisance `CMS_ewk_13p6TeV` on wjets, zjets and dyjets in `configs/combine.yaml`.
+- **Systematic:** `weight_ewkUP` / `weight_ewkDOWN` = +/-100% of the correction around the nominal k (`weight_ewkUP` = 2k - 1, `weight_ewkDOWN` = 1), the `ewk` shape nuisance `CMS_ewk_13p6TeV` on wjets, zjets and dyjets in `configs/combine.yaml`.
 - The weight is computed at the event-selection stage, so the W, Z and DY samples must be re-run through event-selection for it to take effect.
 
 ## SR Blinding

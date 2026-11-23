@@ -35,7 +35,7 @@ def test_table_is_consistent():
         v = raw[kind]
         assert all(a > b for a, b in zip(v, v[1:])), f"{kind} table must fall with pT"
         assert 0.7 < min(v) < max(v) < 1.0
-    assert raw["syst"] == {"up": 1.5, "down": 0.5}
+    assert "syst" not in raw
     assert raw["samples"] == {"w": ["WtoLNu"], "z": ["DYto2L", "Zto2Nu"]}
 
 
@@ -95,12 +95,14 @@ def test_nanoevents_record_form_gives_the_same_result():
     assert manager("DYto2L-2Jets_x").get_ewk_weights(rec)["central"].tolist() == flat["central"].tolist()
 
 
-def test_up_and_down_follow_the_run2_prescription():
+def test_up_and_down_are_plus_minus_100_percent_of_the_correction():
     ev = events_flat([[23], []], [[LAST], []], [[400.0], []])
     out = manager("DYto2L-2Jets_x").get_ewk_weights(ev)
-    assert out["up"].tolist() == pytest.approx((out["central"] * 1.5).tolist())
-    assert out["down"].tolist() == pytest.approx((out["central"] * 0.5).tolist())
-    assert out["central"][1] == 1.0 and out["up"][1] == 1.5                       # no boson: central 1.0 (Run2: weight x1.5 only varies the flat factor)
+    assert out["down"].tolist() == [1.0, 1.0]                                     # correction switched off
+    assert out["up"].tolist() == pytest.approx((2 * out["central"] - 1).tolist())
+    assert out["up"][0] < out["central"][0] < out["down"][0]
+    assert out["up"][0] - out["central"][0] == pytest.approx(out["central"][0] - out["down"][0])
+    assert out["central"][1] == out["up"][1] == out["down"][1] == 1.0             # no boson: nothing to vary
 
 
 @pytest.mark.parametrize("name", [

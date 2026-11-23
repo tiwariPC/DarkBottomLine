@@ -257,8 +257,8 @@ datacard:
     JECRelativeSample_year: {type: "shape", syst_suffix: "JECRelativeSample_{year}", name_template: "CMS_scale_j_RelativeSample_{year}", processes: ["signal","ttbar","wjets","zjets","dyjets","singletop","diboson","smhiggs"]}
     JER:         {type: "shape", syst_suffix: "JER", name_template: "CMS_res_j_13p6TeV", processes: ["signal","ttbar","wjets","zjets","dyjets","singletop","diboson","smhiggs"]}
     pileup:      {type: "shape", syst_suffix: "weight_pileup", name_template: "CMS_pileup_13p6TeV", processes: ["signal","ttbar","wjets","zjets","dyjets","singletop","diboson","smhiggs"]}
-    # EWK NLO correction of W+jets / Z+jets / DY (data/corrections/ewk_nlo.yaml): Run2 variation, weight x1.5 / x0.5 (weight_ewkUP/DOWN).
-    # One nuisance for the three processes (the same flat variation in Run2).
+    # EWK NLO correction of W+jets / Z+jets / DY (data/corrections/ewk_nlo.yaml): +/-100% of the correction (weight_ewkUP = 2k-1, weight_ewkDOWN = 1).
+    # One nuisance for the three processes (W and Z corrections are strongly correlated).
     ewk:         {type: "shape", syst_suffix: "weight_ewk", name_template: "CMS_ewk_13p6TeV", processes: ["wjets","zjets","dyjets"]}
     # Top pT reweighting of ttbar (data/corrections/top_pt.yaml, AN Sec. 5.7/6.2): down = uncorrected, up = 2w - 1 (weight_topptUP/DOWN).
     toppt:       {type: "shape", syst_suffix: "weight_toppt", name_template: "CMS_toppt_13p6TeV", processes: ["ttbar"]}
