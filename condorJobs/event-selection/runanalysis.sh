@@ -159,7 +159,7 @@ for idx in ${INDICES//:/ }; do
         [ -n "${SRC}" ] || continue
         echo "→ input: ${SRC}"
         CMD=(python3 -m darkbottomline.cli analyze --mode event-selection
-             --config "${CONFIG}" --input "${SRC}"
+             --config "${CONFIG}" --input "${SRC}" --sample-name "${SAMPLE}"
              --event-selection-output "${LOCAL_OUT}"
              --executor futures --workers "${DBL_WORKERS}" --chunk-size "${DBL_CHUNK_SIZE}")
         [ -n "${DBL_MAX_EVENTS}" ] && CMD+=(--max-events "${DBL_MAX_EVENTS}")

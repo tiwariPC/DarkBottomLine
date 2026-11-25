@@ -404,6 +404,7 @@ class CorrectionManager:
             return None
         name = str(data_cfg.get("sample_name") or "")
         if not name:
+            self._warn_no_sample_name()
             return None
         for kind in ("w", "z"):
             if any(name.startswith(prefix) for prefix in self._ewk_table["samples"].get(kind, [])):
@@ -495,7 +496,20 @@ class CorrectionManager:
         if data_cfg.get("is_data", False):
             return False
         name = str(data_cfg.get("sample_name") or "")
-        return bool(name) and any(name.startswith(p) for p in self._top_pt_cfg["samples"])
+        if not name:
+            self._warn_no_sample_name()
+            return False
+        return any(name.startswith(p) for p in self._top_pt_cfg["samples"])
+
+    def _warn_no_sample_name(self) -> None:
+        """MC without config.data.sample_name: the sample-specific corrections (EWK NLO, top pT) silently do nothing, so say so once
+        (raise under corrections.strict). Pass --sample-name, or an input whose path or file name carries the dataset name."""
+        if getattr(self, "_warned_no_sample_name", False):
+            return
+        self._warned_no_sample_name = True
+        self._fallback_or_raise(
+            "MC input without a sample name (config.data.sample_name): the EWK NLO (W/Z/DY) and top pT (tt-bar) weights are NOT applied "
+            "(weight 1). Pass --sample-name <dataset>, or use an input whose path or file name carries the dataset name.")
 
     @staticmethod
     def _gen_top_pts(events: ak.Array):

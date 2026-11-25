@@ -62,6 +62,7 @@ cat \$INPUTPATH | while read path; do
       --config configs/${YEAR}.yaml \\
       --regions-config configs/regions.yaml \\
       --input "\$INPUT_XROOTD" \\
+      --sample-name "${SAMPLE}" \\
       --output "\$OUT_LOCAL" \\
       --chunk-size 100000 \\
       --event-selection-output "\$OUT_EVENT" \\

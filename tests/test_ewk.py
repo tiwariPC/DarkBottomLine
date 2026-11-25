@@ -176,3 +176,37 @@ def test_lhe_vpt_fallback_only_for_events_without_a_gen_boson(tmp_path):
     assert got[1] == z[int(np.digitize(400.0, edges))]        # no boson: LHE_Vpt
     assert got[2] == 1.0                                      # no boson and LHE_Vpt == 0
     assert manager("DYto2L-2Jets_x").get_ewk_weights(ev)["central"][1] == 1.0   # default (recipe): off
+
+
+def test_sample_name_from_a_grid_url_is_the_dataset_not_the_uuid():
+    """Regression: on Condor the input is root://.../store/mc/<era>/<dataset>/NANOAODSIM/.../<uuid>.root, whose stem is only a UUID.
+    The sample name was then the UUID, no prefix matched and the EWK / top pT weights were silently 1 for every sample."""
+    from darkbottomline.cli import _sample_name_from_input as f
+    ds = "WtoLNu-2Jets_Bin-PTLNu-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8"
+    url = f"root://cms-xrd-global.cern.ch//store/mc/RunIII2024Summer24NanoAODv15/{ds}/NANOAODSIM/150X_mcRun3_2024_realistic_v2-v3/120000/04093b4c-6175-4d28-bcf8-83595031aa4c.root"
+    assert f([url]) == ds
+    assert f([f"/eos/cms/store/mc/x/{ds}/NANOAODSIM/y/z/0e9fcb8e-7c3a-4c2e-9d11-2c55a1f3d2aa.root"]) == ds
+    assert f(["root://h//store/data/Run2024C/JetMET0/NANOAOD/v1/1/04093b4c-6175-4d28-bcf8-83595031aa4c.root"]) == "JetMET0"
+
+
+def test_bare_uuid_file_name_gives_no_sample_name():
+    from darkbottomline.cli import _sample_name_from_input as f
+    assert f(["/data/04093b4c-6175-4d28-bcf8-83595031aa4c.root"]) is None
+
+
+def test_explicit_sample_name_wins_and_accepts_a_samplelist_name():
+    from darkbottomline.cli import _sample_name_from_input as f
+    assert f(["/data/04093b4c-6175-4d28-bcf8-83595031aa4c.root"], "DYto2L-2Jets_Bin-MLL-50-PTLL-100_x") == "DYto2L-2Jets_Bin-MLL-50-PTLL-100_x"
+    assert f(["whatever.root"], "data/samplelist/2024/TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8.txt".split("/")[-1]) == "TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8"
+
+
+def test_mc_without_a_sample_name_warns_once_and_raises_when_strict(caplog):
+    import logging
+    ev = events_flat([[23]], [[LAST]], [[500.0]])
+    cm = manager(None)
+    with caplog.at_level(logging.WARNING):
+        assert cm.get_ewk_weights(ev) is None
+        assert cm.get_ewk_weights(ev) is None
+    assert sum("without a sample name" in r.message for r in caplog.records) == 1
+    with pytest.raises(RuntimeError):
+        manager(None, strict=True).get_ewk_weights(ev)

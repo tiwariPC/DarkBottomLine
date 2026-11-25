@@ -103,23 +103,39 @@ def _is_signal_sample(input_list: List[str]) -> bool:
     return any("2hdma" in entry.lower() for entry in input_list)
 
 
-def _sample_name_from_input(input_list: List[str]) -> Optional[str]:
-    """Sample name of an event-selection input: the stem of the first entry (a samplelist .txt or a ROOT file), with the
-    trailing "-<uuid>" of a CMS file name removed. Used to gate sample-specific corrections (EWK NLO of W/Z/DY).
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _sample_name_from_input(input_list: List[str], explicit: Optional[str] = None) -> Optional[str]:
+    """Sample (dataset) name of an event-selection input, used to gate sample-specific corrections (EWK NLO of W/Z/DY, top pT of tt-bar).
+
+    Priority: the explicit --sample-name (a samplelist .txt name is accepted too); else, for a CMS grid path
+    (.../<dataset>/NANOAODSIM/...), the dataset directory; else the stem of the entry (a samplelist .txt or a ROOT file named
+    <dataset>-<uuid>.root, with the trailing -<uuid> removed). A stem that is only a UUID carries no sample information:
+    None is returned (the grid file name is just <uuid>.root, which is what made the corrections silently not apply).
 
     Returns None (and warns) when the entries clearly belong to different samples, so a mixed input never gets a
-    sample-specific correction by accident: the entries are compared by the part of the stem before the first "_".
+    sample-specific correction by accident: the entries are compared by the part of the name before the first "_".
     """
-    stems = []
+    if explicit:
+        return re.sub(r"\.txt$", "", str(explicit).strip())
+    names = []
     for entry in input_list or []:
+        parts = Path(str(entry)).parts
+        tier = next((k for k, part in enumerate(parts) if part in ("NANOAODSIM", "NANOAOD") and k > 0), None)
+        if tier is not None:
+            names.append(parts[tier - 1])
+            continue
         stem = Path(str(entry)).stem
-        stems.append(re.sub(r"-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "", stem))
-    if not stems:
+        stem = re.sub(r"-" + _UUID_RE.pattern + r"$", "", stem)
+        names.append(None if _UUID_RE.fullmatch(stem) else stem)
+    names = [n for n in names if n]
+    if not names:
         return None
-    if len({st.split("_")[0] for st in stems}) > 1:
-        logging.warning("Input mixes several samples (%s ...): no sample-specific correction will be applied", stems[:3])
+    if len({n.split("_")[0] for n in names}) > 1:
+        logging.warning("Input mixes several samples (%s ...): no sample-specific correction will be applied", names[:3])
         return None
-    return stems[0]
+    return names[0]
 
 
 def run_analysis(args):
@@ -131,7 +147,7 @@ def run_analysis(args):
     if args.data:
         config.setdefault("data", {})["is_data"] = True
     config.setdefault("data", {})["is_signal"] = _is_signal_sample(args.input)
-    config["data"]["sample_name"] = _sample_name_from_input(args.input)
+    config["data"]["sample_name"] = _sample_name_from_input(args.input, getattr(args, "sample_name", None))
     if getattr(args, "one_mc_for_all", False):
         config.setdefault("data", {})["one_mc_for_all"] = True
 
@@ -1133,7 +1149,7 @@ def run_analyzer(args):
     if args.data:
         config.setdefault("data", {})["is_data"] = True
     config.setdefault("data", {})["is_signal"] = _is_signal_sample(args.input)
-    config["data"]["sample_name"] = _sample_name_from_input(args.input)
+    config["data"]["sample_name"] = _sample_name_from_input(args.input, getattr(args, "sample_name", None))
     if getattr(args, "one_mc_for_all", False):
         config.setdefault("data", {})["one_mc_for_all"] = True
 
@@ -3280,6 +3296,10 @@ Examples:
     run_parser.add_argument("--max-events", type=int, help="Maximum events to process")
     run_parser.add_argument("--data", action="store_true",
                            help="Input is collision data: apply golden JSON lumi mask and skip MC-only weights")
+    run_parser.add_argument("--sample-name", default=None,
+                           help="Dataset name of the input (e.g. WtoLNu-2Jets_Bin-PTLNu-100_TuneCP5_...): gates the sample-specific corrections "
+                                "(EWK NLO of W/Z/DY, top pT of tt-bar). Default: derived from --input (grid path dataset directory, or the file stem "
+                                "of <dataset>-<uuid>.root). Needed when the input is a bare <uuid>.root.")
     run_parser.add_argument("--one-mc-for-all", action="store_true", default=False,
                            help="Deterministic disjoint hash-based split of shared MC across year "
                                 "channels (fixes correlated autoMCStats when the same MC sample is "
@@ -3334,6 +3354,10 @@ Examples:
                                help="Maximum events to process across all chunks")
     analyze_parser.add_argument("--data", action="store_true",
                                help="Collision data: apply golden JSON lumi mask, skip MC weights")
+    analyze_parser.add_argument("--sample-name", default=None,
+                               help="Dataset name of the input (e.g. WtoLNu-2Jets_Bin-PTLNu-100_TuneCP5_...): gates the sample-specific corrections "
+                                    "(EWK NLO of W/Z/DY, top pT of tt-bar). Default: derived from --input (grid path dataset directory, or the file stem "
+                                    "of <dataset>-<uuid>.root). Needed when the input is a bare <uuid>.root.")
     analyze_parser.add_argument("--one-mc-for-all", action="store_true", default=False,
                                help="Deterministic disjoint hash-based split of shared MC across year "
                                     "channels (fixes correlated autoMCStats when the same MC sample is "
