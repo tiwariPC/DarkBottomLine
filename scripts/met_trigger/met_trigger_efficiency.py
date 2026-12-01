@@ -34,6 +34,13 @@ Two-step mode (recommended for hundreds of remote files):
         --mc-skims   "outputs/skims/2024/DYto2L-2Jets_*.root" \
                      "outputs/skims/2024/WtoLNu-2Jets_*.root"
 
+One MC for several years (--one-mc-for-all on skim/run): the shared MC (e.g. Summer24 used for
+2024, 2025 and 2026) is split with the SAME deterministic (run, luminosityBlock, event) hash as the
+full analysis (darkbottomline/mc_year_split.py, config `one_mc_for_all: {years, lumi_by_year, salt}`):
+each year's MC keeps only the events hashed to that year, and its SUMW (genTotalSumw) is the sum of
+sign(genWeight) over that slice, so xsec*lumi/SUMW normalises the slice like a whole sample (no 1/f
+rescaling, as in the analysis). Data is never split. Skim each year into its own --outdir.
+
 One-shot mode (single pass, no skim files):
 
     python scripts/met_trigger/met_trigger_efficiency.py run --config configs/2024.yaml \
@@ -457,6 +464,48 @@ def read_gensumw(tfile: "uproot.ReadOnlyDirectory") -> Tuple[float, float]:
         return 0.0, 0.0
 
 
+def mc_year_split_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The one-mc-for-all year split of this config (same block and checks as the analysis processor):
+    {"year", "years", "lumis", "salt", "fraction"}."""
+    split_cfg = cfg.get("one_mc_for_all", {}) or {}
+    years = [str(y) for y in (split_cfg.get("years") or [])]
+    lumi_by_year = {str(k): float(v) for k, v in (split_cfg.get("lumi_by_year") or {}).items()}
+    if not years or not lumi_by_year:
+        raise ValueError("--one-mc-for-all requires a top-level 'one_mc_for_all: {years: [...], "
+                         "lumi_by_year: {...}}' block in the config (as for the analysis).")
+    this_year = str(cfg.get("year"))
+    if this_year not in years:
+        raise ValueError(f"one_mc_for_all.years={years} does not contain this config's year={this_year!r}.")
+    lumis = [lumi_by_year[y] for y in years]
+    return {"year": this_year, "years": years, "lumis": lumis, "salt": int(split_cfg.get("salt", 12345)),
+            "fraction": lumi_by_year[this_year] / sum(lumis)}
+
+
+def mc_year_keep_mask(run: np.ndarray, luminosity_block: np.ndarray, event: np.ndarray,
+                      split: Dict[str, Any]) -> np.ndarray:
+    """True for the MC events hashed to this config's year. Uses the analysis' own
+    darkbottomline.mc_year_split.assign_year_bucket (imported from the repo root), so an event lands in the same
+    year here and in the full analysis."""
+    import sys
+    repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    if repo not in sys.path:
+        sys.path.insert(0, repo)
+    from darkbottomline.mc_year_split import assign_year_bucket
+    buckets = assign_year_bucket(np.asarray(run), np.asarray(luminosity_block), np.asarray(event),
+                                 split["years"], split["lumis"], salt=split["salt"])
+    return buckets == split["year"]
+
+
+def read_gensumw_split(tfile: "uproot.ReadOnlyDirectory", split: Dict[str, Any]) -> Tuple[float, float]:
+    """(sum of sign(genWeight), event count) over this year's slice of the FULL file (one-mc-for-all)."""
+    tree = tfile["Events"]
+    a = tree.arrays(["run", "luminosityBlock", "event"] + (["genWeight"] if "genWeight" in tree else []),
+                    library="np")
+    keep = mc_year_keep_mask(a["run"], a["luminosityBlock"], a["event"], split)
+    gw = np.sign(a["genWeight"]) if "genWeight" in a else np.ones(len(keep))
+    return float(gw[keep].sum()), float(keep.sum())
+
+
 def load_events(tfile: "uproot.ReadOnlyDirectory",
                 max_events: Optional[int]) -> ak.Array:
     """
@@ -661,14 +710,22 @@ class BinCounts:
 
 def _read_one_file(root_path: str, channels: List[str], cfg: Dict[str, Any],
                    is_mc: bool, max_events: Optional[int],
-                   golden: Optional[Dict[int, List[List[int]]]] = None) -> Dict[str, Any]:
-    """Open + process a single file (one attempt). Raises on any XRootD/read error."""
+                   golden: Optional[Dict[int, List[List[int]]]] = None,
+                   split: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Open + process a single file (one attempt). Raises on any XRootD/read error.
+    `split` (MC only): one-mc-for-all year split — keep this year's hashed events and take SUMW over that slice."""
     with uproot.open(root_path) as tfile:
         events = load_events(tfile, max_events)
+        if is_mc and split is not None:
+            keep = mc_year_keep_mask(ak.to_numpy(events["run"]), ak.to_numpy(events["luminosityBlock"]),
+                                     ak.to_numpy(events["event"]), split)
+            events = events[keep]
         rows = build_event_rows(events, cfg, channels, golden=golden)
         # File-total sum of sign(genWeight) + raw event count over ALL events. Data has
         # no genWeight -> both equal the raw NanoAOD event count (all-ones data weight).
-        if is_mc:
+        if is_mc and split is not None:
+            file_sumw, file_count = read_gensumw_split(tfile, split)
+        elif is_mc:
             file_sumw, file_count = read_gensumw(tfile)
         else:
             file_count = float(tfile["Events"].num_entries)
@@ -687,6 +744,7 @@ def compute_event_rows(
     max_events: Optional[int],
     n_retries: int = 3,
     golden: Optional[Dict[int, List[List[int]]]] = None,
+    split: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Load one ROOT file, build the one-row-per-selected-event skim (SKIM_BRANCHES),
@@ -704,7 +762,7 @@ def compute_event_rows(
     last_exc: Optional[Exception] = None
     for attempt in range(1, n_retries + 1):
         try:
-            return _read_one_file(root_path, channels, cfg, is_mc, max_events, golden)
+            return _read_one_file(root_path, channels, cfg, is_mc, max_events, golden, split)
         except Exception as exc:  # noqa: BLE001 - retry transient XRootD errors
             last_exc = exc
             if attempt < n_retries:
@@ -753,6 +811,7 @@ def accumulate_file(
     lumi: float,
     max_events: Optional[int],
     golden: Optional[Dict[int, List[List[int]]]] = None,
+    split: Optional[Dict[str, Any]] = None,
 ) -> None:
     """
     Single-pass (one-shot 'run' mode): load a NanoAOD file, normalise, fill counts.
@@ -762,7 +821,7 @@ def accumulate_file(
     analyze, which sums SUMW across a sample's files.
     """
     rows = compute_event_rows(root_path, channels, cfg, is_mc, max_events,
-                              golden=golden)
+                              golden=golden, split=split if is_mc else None)
     if rows is None:
         return
     if is_mc:
@@ -1279,6 +1338,7 @@ def cmd_skim(args: argparse.Namespace) -> None:
         data_inputs = data_inputs[: args.max_files]
         mc_inputs = mc_inputs[: args.max_files]
 
+    split = _split_from_args(args, cfg)
     print(f"Skim: {len(data_inputs)} data + {len(mc_inputs)} MC files -> {args.outdir}")
 
     data_rows_by_stem: Dict[str, List[Dict[str, Any]]] = {}
@@ -1295,7 +1355,7 @@ def cmd_skim(args: argparse.Namespace) -> None:
     for i, (root_path, stem) in enumerate(mc_inputs):
         target = mc_channels(channels)
         print(f"[mc {i + 1}/{len(mc_inputs)}] ({'+'.join(target)}) {root_path}")
-        rows = compute_event_rows(root_path, target, cfg, True, args.max_events)
+        rows = compute_event_rows(root_path, target, cfg, True, args.max_events, split=split)
         if rows is not None:
             mc_rows_by_stem.setdefault(stem, []).append(rows)
     for stem, rows_list in mc_rows_by_stem.items():
@@ -1370,6 +1430,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     data_counts = {ch: BinCounts(n_bins) for ch in channels}
     mc_counts = {ch: BinCounts(n_bins) for ch in channels}
 
+    split = _split_from_args(args, cfg)
     print(f"Run: {len(data_inputs)} data + {len(mc_inputs)} MC files")
     for i, (root_path, stem) in enumerate(data_inputs):
         print(f"[data {i + 1}/{len(data_inputs)}] {root_path}")
@@ -1381,10 +1442,21 @@ def cmd_run(args: argparse.Namespace) -> None:
         print(f"[mc {i + 1}/{len(mc_inputs)}] ({'+'.join(target)}) {root_path}")
         accumulate_file(root_path, stem, target, cfg, edges, mc_counts,
                         is_mc=True, xsecs=xsecs, lumi=lumi,
-                        max_events=args.max_events)
+                        max_events=args.max_events, split=split)
 
     make_plots_and_json(data_counts, mc_counts, channels, edges,
                         args.outdir, lumi, args.com, args.label, args.json_out)
+
+
+def _split_from_args(args: argparse.Namespace, cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The one-mc-for-all year split when --one-mc-for-all is given, else None (MC used whole)."""
+    if not getattr(args, "one_mc_for_all", False):
+        return None
+    split = mc_year_split_config(cfg)
+    print(f"one_mc_for_all: MC split by the analysis (run, luminosityBlock, event) hash, keeping year "
+          f"{split['year']} (lumi fraction {split['fraction']:.4f} of {'+'.join(split['years'])}, salt {split['salt']}); "
+          f"data not split")
+    return split
 
 
 def _add_common(p: argparse.ArgumentParser) -> None:
@@ -1401,6 +1473,11 @@ def _add_common(p: argparse.ArgumentParser) -> None:
                    help="entry_stop per file (fast test slices)")
     p.add_argument("--max-files", type=int, default=None,
                    help="cap number of input files (fast test slices)")
+    p.add_argument("--one-mc-for-all", action="store_true",
+                   help="MC shared across years: keep only the MC events hashed to this config's year with the "
+                        "full analysis' deterministic (run, luminosityBlock, event) split (config one_mc_for_all "
+                        "block), with SUMW taken over that slice. Data is not split. Used by skim and run "
+                        "(analyze reads the already split skims).")
 
 
 def _add_analysis(p: argparse.ArgumentParser) -> None:

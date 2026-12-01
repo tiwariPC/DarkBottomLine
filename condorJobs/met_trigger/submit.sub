@@ -20,6 +20,8 @@
 REPO_DIR = /CHANGE/ME/DarkBottomLine
 CONFIG   = configs/2024.yaml
 OUTDIR   = /CHANGE/ME/met_trigger_skims/2024
+# 1 = shared MC split per year with the analysis' event hash (--one-mc-for-all); 0 = whole MC
+ONE_MC_FOR_ALL = 0
 
 # x509 proxy: shipped into the job sandbox and used for XRootD reads. The AFS
 # directory auto-resolves from your username (USER_INITIAL injected by
@@ -30,8 +32,8 @@ Proxy_path     = /afs/cern.ch/user/$(USER_INITIAL)/$ENV(USER)/private/$(Proxy_fi
 
 universe = vanilla
 executable            = condorJobs/met_trigger/run_skim.sh
-# Args: proxy filename, repo, config, outdir, kind, txtfile, ProcId, batch, ClusterId.
-arguments             = $(Proxy_filename) $(REPO_DIR) $(CONFIG) $(OUTDIR) $(KIND) $(TXTFILE) $(ProcId) $(BATCH) $(ClusterId)
+# Args: proxy filename, repo, config, outdir, kind, txtfile, ProcId, batch, ClusterId, one-mc-for-all flag.
+arguments             = $(Proxy_filename) $(REPO_DIR) $(CONFIG) $(OUTDIR) $(KIND) $(TXTFILE) $(ProcId) $(BATCH) $(ClusterId) $(ONE_MC_FOR_ALL)
 
 should_transfer_files = YES
 when_to_transfer_output = ON_EXIT

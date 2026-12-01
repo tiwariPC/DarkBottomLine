@@ -20,6 +20,8 @@
 #   $7  PROCID     0-based job index → selects the slice of TXTFILE
 #   $8  BATCH      number of ROOT files per job (slice size)
 #   $9  CLUSTERID  condor ClusterId (unique per submission, shared by all ProcIds)
+#   $10 ONE_MC     optional, "1" = --one-mc-for-all (MC only): keep this year's events of the shared MC with
+#                  the analysis' (run, luminosityBlock, event) hash split; anything else / absent = whole MC
 #
 # Output: <OUTDIR>/<txtstem>/<txtstem>_<ClusterId>_<ProcId>.root  (one per job)
 # ---------------------------------------------------------------------------
@@ -35,6 +37,7 @@ TXTFILE="$6"
 PROCID="$7"
 BATCH="$8"
 CLUSTERID="$9"
+ONE_MC="${10:-0}"
 
 # Grid proxy shipped into the sandbox: point XRootD at it (relative to CWD, the
 # sandbox, before we cd into the repo).
@@ -130,10 +133,14 @@ printf '%s\n' "${SLICE}" > "${SLICE_TXT}"
 # one-file-per-sample skim.
 DEST_DIR="${OUTDIR}/${TXT_STEM}"
 mkdir -p "${DEST_DIR}"
+SPLIT_FLAG=""
+if [ "${ONE_MC}" = "1" ] && [ "${KIND}" = "mc" ]; then
+    SPLIT_FLAG="--one-mc-for-all"
+fi
 python3 scripts/met_trigger/met_trigger_efficiency.py skim \
     --config "${CONFIG}" \
     ${FILE_FLAG} "${SLICE_TXT}" \
-    --outdir "${DEST_DIR}"
+    --outdir "${DEST_DIR}" ${SPLIT_FLAG}
 
 rm -rf "${SLICE_DIR}"
 echo "done    : $(date)"
