@@ -7,6 +7,7 @@ import gzip
 import json
 import logging
 import numpy as np
+import re
 import tempfile
 from pathlib import Path
 from typing import Dict, Any, Optional, Union, List
@@ -284,7 +285,9 @@ class CorrectionManager:
         self._ewk_table: Optional[Dict[str, Any]] = self._load_ewk_table()
         self._top_pt_cfg: Optional[Dict[str, Any]] = self._load_top_pt_config()
         self._btag_efficiency_maps: Optional[Dict[str, Any]] = None
+        self._btag_efficiency_group_maps: Dict[str, Dict[str, Any]] = {}
         self._btag_efficiency_maps_loaded = False
+        self._btag_eff_warned_groups: set = set()
         # config.corrections.strict (default False, unchanged legacy
         # behavior): when True, get_jet_id_mask/get_corrected_jet_pt_mass/
         # get_type1_met_shift RAISE instead of silently returning None on
@@ -911,9 +914,55 @@ class CorrectionManager:
                     eta_edges = hist.axis(0).edges()
                     pt_edges = hist.axis(1).edges()
                     maps[flavor][wp_suffix] = (eff, eta_edges, pt_edges)
+            # Per-process-group maps (hist_<flavor>_efficiency_<wp>__<group>, written by btag_efficiency_maker.py when the
+            # slimmer inputs carry process groups). Optional: files without them only have the inclusive maps above.
+            group_maps: Dict[str, Dict[str, Any]] = {}
+            pattern = re.compile(r"^hist_(b|c|light)_efficiency_(lwp|mwp|twp)__(.+?)(?:;\d+)?$")
+            for key in f.keys():
+                m = pattern.match(key)
+                if not m:
+                    continue
+                flavor, wp_suffix, group = m.groups()
+                hist = f[key]
+                group_maps.setdefault(group, {}).setdefault(flavor, {})[wp_suffix] = (
+                    hist.values(), hist.axis(0).edges(), hist.axis(1).edges())
         self._btag_efficiency_maps = maps
-        logging.debug(f"Loaded b-tag efficiency maps from {path_to_open}")
+        self._btag_efficiency_group_maps = {
+            g: gm for g, gm in group_maps.items()
+            if all(fl in gm and all(w in gm[fl] for w in ("lwp", "mwp", "twp")) for fl in ("b", "c", "light"))}
+        logging.debug(f"Loaded b-tag efficiency maps from {path_to_open} "
+                      f"(process groups: {sorted(self._btag_efficiency_group_maps)})")
         return self._btag_efficiency_maps
+
+    @staticmethod
+    def btag_efficiency_group(sample_name: Optional[str], groups_cfg: Optional[Dict[str, Any]]) -> Optional[str]:
+        """Process group of a sample for the b-tag efficiency maps: the first group of `btagging.efficiency_groups`
+        (group -> list of sample-name prefixes) with a prefix matching the sample name, else None (inclusive map)."""
+        name = str(sample_name or "")
+        if not name or not groups_cfg:
+            return None
+        for group, prefixes in groups_cfg.items():
+            if any(name.startswith(str(prefix)) for prefix in (prefixes or [])):
+                return str(group)
+        return None
+
+    def _btag_efficiency_maps_for_sample(self, maps: Dict[str, Any]) -> Dict[str, Any]:
+        """The efficiency maps to use for this run's sample: the sample's process-group maps when
+        config.btagging.efficiency_per_group is true and the file has them, else the inclusive maps."""
+        btag_cfg = self.config.get("btagging", {})
+        if not btag_cfg.get("efficiency_per_group", False):
+            return maps
+        group = self.btag_efficiency_group(self.config.get("data", {}).get("sample_name"),
+                                           btag_cfg.get("efficiency_groups"))
+        if group is None:
+            return maps
+        if group in self._btag_efficiency_group_maps:
+            return self._btag_efficiency_group_maps[group]
+        if group not in self._btag_eff_warned_groups:
+            self._btag_eff_warned_groups.add(group)
+            logging.warning(f"btagging.efficiency_per_group is on but the efficiency map has no '{group}' group "
+                            f"(have {sorted(self._btag_efficiency_group_maps)}); using the inclusive map")
+        return maps
 
     def _lookup_btag_efficiency(
         self,
@@ -929,6 +978,7 @@ class CorrectionManager:
         maps = self._load_btag_efficiency_maps()
         if maps is None:
             return None
+        maps = self._btag_efficiency_maps_for_sample(maps)
         eff_out = np.zeros(len(pt), dtype=float)
         for flavor, flav_vals in (("b", (5,)), ("c", (4,)), ("light", None)):
             if flav_vals is not None:
@@ -1613,7 +1663,8 @@ class CorrectionManager:
     def get_weighted_total_events(self, events: ak.Array) -> float:
         """
         Compute the normalization sum from all events before any selection.
-        For MC: sum of sign(genWeight) over all events (+1 or -1 per event).
+        For MC: sum of sign(genWeight) over all events (+1 or -1 per event); for ttbar samples each event is also
+        multiplied by the central top pT weight (shape-only reweighting, see get_top_pt_weights).
         For data: always 1.0 (no generator weight normalization needed).
         Call this immediately after the input file is read (and lumi mask applied for data).
         """
@@ -1622,9 +1673,18 @@ class CorrectionManager:
             return 1.0
         try:
             _gw = np.asarray(ak.to_numpy(events.genWeight), dtype=float)
-            return float(np.sum(np.sign(_gw)))
+            _sign = np.sign(_gw)
         except Exception:
             return float(len(events))
+        # Top pT reweighting is shape-only: dividing by the sum of sign * weight_toppt (instead of sign) keeps the
+        # inclusive ttbar yield equal to xsec * lumi, so the reweighting does not change the normalisation.
+        try:
+            _tpt = self.get_top_pt_weights(events)
+            if _tpt is not None:
+                _sign = _sign * np.asarray(ak.to_numpy(_tpt["central"]), dtype=float)
+        except Exception:
+            pass
+        return float(np.sum(_sign))
 
     def get_weighted_total_events_per_genmodel(self, events: ak.Array) -> Dict[str, float]:
         """

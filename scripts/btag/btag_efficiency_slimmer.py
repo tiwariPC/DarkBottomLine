@@ -7,7 +7,7 @@ Usage (single file):
         --config configs/2024.yaml \
         --input /path/to/one_nanoaod_file.root \
         --output outputs/btageff/2024/sample_0.root \
-        [--max-events 500000]
+        [--max-events 500000] [--selection analysis|loose] [--process-group ttbar]
 
     # Or batch several files into ONE output (sums raw counts in-process, same
     # rule as the maker's hadd-equivalent stage — never sums an already-divided
@@ -28,12 +28,17 @@ Usage (single file):
 from __future__ import annotations
 
 import argparse
-from typing import Any, Dict, List, Tuple
+import os
+import sys
+from typing import Any, Dict, List, Optional, Tuple
 
 import awkward as ak
 import numpy as np
 import uproot
 import yaml
+
+# `darkbottomline` (analysis selection mode) is imported from the repo root, wherever the script is started
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 # Only branches under these prefixes (plus SCALAR_BRANCHES) are read from the
 # file — same optimisation as scripts/met_trigger/met_trigger_efficiency.py::load_events.
@@ -42,16 +47,26 @@ BRANCH_PREFIXES = (
 )
 SCALAR_BRANCHES = ("event",)
 
-# (eta, pt) binning for the efficiency-map TH2Ds — matches the real Run2
-# production efficiency maps exactly (bTagEffs_{2016,2017,2018}.root: 6 signed
-# eta bins, 9 pt bins), not the old bEff_Slimmer.py script's own finer
+# --selection analysis reads (almost) every branch the analysis needs for objects, JEC and the
+# event selection; only these heavy, never-used branch groups are dropped.
+EXCLUDED_PREFIXES = (
+    "PFCand_", "JetPFCand_", "FatJetPFCand_", "JetSVs_", "FatJetSVs_", "SV_", "TrigObj_", "L1_",
+    "IsoTrack_", "LowPtElectron_", "OtherPV_", "SubJet_", "boostedTau_", "SoftActivityJet", "GenVisTau_",
+    "GenIsolatedPhoton_", "GenDressedLepton_", "GenJetAK8_", "SubGenJetAK8_", "Proton_", "FsrPhoton_",
+    "HLTriggerFirstPath", "HLTriggerFinalPath", "CorrT1METJet_", "DeepMETResolutionTune_", "DeepMETResponseTune_",
+)
+
+# (eta, pt) binning for the efficiency-map TH2Ds: 6 signed eta bins (as the real
+# Run2 production efficiency maps, bTagEffs_{2016,2017,2018}.root) and the BTV
+# recommended pT bins below. Not the old bEff_Slimmer.py script's own finer
 # hardcoded constants (those were never actually used for the production
 # output on disk). Using the same binning for both slimmer (fill) and maker
 # (output) means the maker's rebin step is a trivial 1:1 pass-through, no
 # risk of the coarse-source/fine-output mismatch that silently dropped bins
 # when the two grids differed.
 ETA_EDGES = np.array([-2.5, -1.5, -0.5, 0.0, 0.5, 1.5, 2.5])  # 6 bins, signed
-PT_EDGES = np.array([20., 50., 80., 120., 200., 300., 400., 500., 700., 1000.])  # 9 bins
+# pT binning: BTV recommendation (same bins as the SF derivation), 9 bins.
+PT_EDGES = np.array([20., 30., 50., 70., 100., 140., 200., 300., 600., 1000.])
 
 FLAVOR_LABELS = {5: "b", 4: "c", 0: "light"}
 
@@ -197,9 +212,13 @@ def load_config(path: str) -> Dict[str, Any]:
         return yaml.safe_load(f)
 
 
-def load_events(tfile: "uproot.ReadOnlyDirectory", max_events) -> ak.Array:
-    """Read only the flat NanoAOD branches this script needs."""
+def load_events(tfile: "uproot.ReadOnlyDirectory", max_events, selection: str = "loose") -> ak.Array:
+    """Read only the flat NanoAOD branches this script needs. `selection="analysis"` reads every branch the
+    analysis chain can use (all but the EXCLUDED_PREFIXES groups) so the framework's own object building and
+    event selection run on it; "loose" reads the few prefixes of the old preselection."""
     tree = tfile["Events"]
+    if selection == "analysis":
+        return tree.arrays(filter_name=lambda b: not b.startswith(EXCLUDED_PREFIXES), entry_stop=max_events)
     available = set(tree.keys())
     wanted = [b for b in SCALAR_BRANCHES if b in available]
     wanted += [b for b in available if any(b.startswith(p) for p in BRANCH_PREFIXES)]
@@ -212,8 +231,44 @@ def load_events(tfile: "uproot.ReadOnlyDirectory", max_events) -> ak.Array:
 # Main fill logic
 # ---------------------------------------------------------------------------
 
-def fill_slimmer_histograms(events: ak.Array, config: Dict[str, Any]
-                            ) -> Dict[str, np.ndarray]:
+def select_jets_analysis(events: ak.Array, config: Dict[str, Any], corrections: Any
+                         ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Jets (pt, eta, hadronFlavour, discriminant) after the ANALYSIS event selection, with no b-tag selection.
+
+    Runs the framework's own chain: build_objects (object selection, JEC pt, jet ID, lepton cleaning) then
+    apply_selection (triggers, noise filters, lepton/tau/photon/jet multiplicity, recoil, leading-jet pT, Δφ(jet,MET),
+    MET quality). None of these cuts looks at the b-tag, so the sample is the analysis selection before any b-tag
+    category cut, as the BTV recommendation asks for the efficiency derivation."""
+    from darkbottomline.objects import build_objects
+    from darkbottomline.selections import apply_selection
+
+    objects = build_objects(events, config, corrections=corrections)
+    sel_events, sel_objects, cutflow = apply_selection(events, objects, config)
+    jets = sel_objects["jets"]
+    print(f"  analysis selection: {cutflow.get('Total', 0)} events -> {len(sel_events)} events, "
+          f"{int(ak.sum(ak.num(jets, axis=1)))} jets")
+    return (ak.to_numpy(ak.flatten(jets.pt)), ak.to_numpy(ak.flatten(jets.eta)),
+            ak.to_numpy(ak.flatten(jets.hadronFlavour)), ak.to_numpy(ak.flatten(jets.btagScore)))
+
+
+def iterate_events(tfile: "uproot.ReadOnlyDirectory", max_events, selection: str, step_size: int):
+    """Events in chunks of step_size (up to max_events in total), read like load_events."""
+    tree = tfile["Events"]
+    total = tree.num_entries if max_events is None else min(max_events, tree.num_entries)
+    for start in range(0, total, step_size):
+        stop = min(start + step_size, total)
+        if selection == "analysis":
+            yield tree.arrays(filter_name=lambda b: not b.startswith(EXCLUDED_PREFIXES),
+                              entry_start=start, entry_stop=stop)
+        else:
+            available = set(tree.keys())
+            wanted = [b for b in SCALAR_BRANCHES if b in available]
+            wanted += [b for b in available if b.startswith(BRANCH_PREFIXES + ("HLT_", "Flag_"))]
+            yield tree.arrays(wanted, entry_start=start, entry_stop=stop)
+
+
+def fill_slimmer_histograms(events: ak.Array, config: Dict[str, Any], selection: str = "loose",
+                            corrections: Any = None) -> Dict[str, np.ndarray]:
     """Build the 21 (eta, pt) 2D COUNT histograms (per flavor b/c/light: 1
     denominator + pass/fail x 3 working points L/M/T) as plain numpy arrays,
     from one file's worth of preselected+cleaned jets.
@@ -231,6 +286,9 @@ def fill_slimmer_histograms(events: ak.Array, config: Dict[str, Any]
             "Jet_hadronFlavour absent — this script is MC-only "
             "(efficiency maps are not meaningful on data)."
         )
+    if selection == "analysis":
+        jet_pt, jet_eta, jet_flavor, jet_score = select_jets_analysis(events, config, corrections)
+        return _fill_from_jets(jet_eta, jet_pt, jet_flavor, jet_score, btag_cfg)
 
     # Noise filters (event-level QC; loud is unnecessary here, just skip absent).
     filter_mask = pass_met_filters(events, config.get("noise_filters", []))
@@ -262,11 +320,13 @@ def fill_slimmer_histograms(events: ak.Array, config: Dict[str, Any]
     jet_flavor = ak.flatten(events["Jet_hadronFlavour"][jet_ok])
     jet_score = ak.flatten(events[btag_cfg["branch"]][jet_ok])
 
-    jet_eta = ak.to_numpy(jet_eta)
-    jet_pt = ak.to_numpy(jet_pt)
-    jet_flavor = ak.to_numpy(jet_flavor)
-    jet_score = ak.to_numpy(jet_score)
+    return _fill_from_jets(ak.to_numpy(jet_eta), ak.to_numpy(jet_pt), ak.to_numpy(jet_flavor),
+                           ak.to_numpy(jet_score), btag_cfg)
 
+
+def _fill_from_jets(jet_eta: np.ndarray, jet_pt: np.ndarray, jet_flavor: np.ndarray, jet_score: np.ndarray,
+                    btag_cfg: Dict[str, Any]) -> Dict[str, np.ndarray]:
+    """The count histograms (per flavor: denominator and pass/fail at every working point) of a jet list."""
     hists: Dict[str, np.ndarray] = {}
     for flav_val, label in FLAVOR_LABELS.items():
         if flav_val == 0:
@@ -305,18 +365,53 @@ def _add_hists(total: Dict[str, np.ndarray], hists: Dict[str, np.ndarray]) -> No
     """In-place accumulate `hists` (one file's counts) into `total` (running sum
     across a --inputs batch). Same raw-counts-only rule as the maker's hadd-
     equivalent stage: never sum/average an already-divided efficiency."""
-    if not total:
-        total.update({k: v.copy() for k, v in hists.items()})
-    else:
-        for k, v in hists.items():
+    for k, v in hists.items():
+        if k in total:
             total[k] += v
+        else:
+            total[k] = v.copy()
 
 
-def process_one_file(path: str, config: Dict[str, Any], max_events) -> Dict[str, np.ndarray]:
+def infer_process_group(path: str, groups_cfg: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Process group of an input file: the first group of config `btagging.efficiency_groups` (group -> sample-name
+    prefixes) with a prefix matching the file name or any directory of its path (/store/mc/.../<sample>/NANOAODSIM/...)."""
+    if not groups_cfg:
+        return None
+    parts = [os.path.basename(path)] + [d for d in path.split("/") if d]
+    for group, prefixes in groups_cfg.items():
+        if any(part.startswith(str(prefix)) for part in parts for prefix in (prefixes or [])):
+            return str(group)
+    return None
+
+
+def add_group_copies(hists: Dict[str, np.ndarray], group: Optional[str]) -> Dict[str, np.ndarray]:
+    """The inclusive count histograms plus, when the file has a process group, a copy of each under `<name>__<group>`
+    (the maker sums the groups separately and writes one map per group next to the inclusive one)."""
+    if not group:
+        return hists
+    out = dict(hists)
+    for name, values in hists.items():
+        out[f"{name}__{group}"] = values.copy()
+    return out
+
+
+def process_one_file(path: str, config: Dict[str, Any], max_events, selection: str = "loose",
+                     process_group: Optional[str] = None, corrections: Any = None,
+                     step_size: int = 50000) -> Dict[str, np.ndarray]:
+    group = process_group or infer_process_group(path, config["btagging"].get("efficiency_groups"))
+    if selection == "analysis":
+        # the framework selection treats fastsim signal (no HLT branches) and names the sample like the analysis run
+        config = {**config, "data": {**config.get("data", {}), "is_signal": group == "signal", "is_data": False,
+                                     "sample_name": os.path.basename(path)}}
+    total: Dict[str, np.ndarray] = {}
+    n_events = 0
     with uproot.open(path) as tfile:
-        events = load_events(tfile, max_events)
-    print(f"Loaded {len(events)} events from {path}")
-    return fill_slimmer_histograms(events, config)
+        # chunked: the counts are additive, and the analysis selection reads many branches (memory)
+        for events in iterate_events(tfile, max_events, selection, step_size):
+            n_events += len(events)
+            _add_hists(total, fill_slimmer_histograms(events, config, selection, corrections))
+    print(f"Loaded {n_events} events from {path} (process group: {group or 'none (inclusive only)'})")
+    return add_group_copies(total, group)
 
 
 def read_file_list(txt_path: str) -> List[str]:
@@ -343,12 +438,28 @@ def main() -> None:
     parser.add_argument("--max-events", type=int, default=None,
                         help="Per-file cap (applied to each file individually, not "
                         "the batch total)")
+    parser.add_argument("--selection", choices=("analysis", "loose"), default="analysis",
+                        help="Jets entering the efficiency. analysis (default): jets of the events passing the full "
+                        "analysis event selection (framework build_objects + apply_selection: triggers, filters, "
+                        "multiplicities, recoil, jet cuts, Δφ, MET quality) with NO b-tag selection (BTV "
+                        "recommendation). loose: old preselection (MET>100 or recoil>200, cleaned jets).")
+    parser.add_argument("--step-size", type=int, default=50000,
+                        help="Events per chunk read from each file (memory); the counts are additive")
+    parser.add_argument("--process-group", default=None,
+                        help="Process group of ALL the inputs (e.g. ttbar), overriding the inference from the file names "
+                        "with config btagging.efficiency_groups. The maps are written per group next to the inclusive one.")
     args = parser.parse_args()
 
     config = load_config(args.config)
+    corrections = None
+    if args.selection == "analysis":
+        from darkbottomline.corrections import CorrectionManager
+        corrections = CorrectionManager(config)
+    kw = dict(selection=args.selection, process_group=args.process_group, corrections=corrections,
+              step_size=args.step_size)
 
     if args.input:
-        hists = process_one_file(args.input, config, args.max_events)
+        hists = process_one_file(args.input, config, args.max_events, **kw)
     else:
         files = read_file_list(args.inputs)
         if not files:
@@ -358,7 +469,7 @@ def main() -> None:
         failed: List[str] = []
         for path in files:
             try:
-                hists = process_one_file(path, config, args.max_events)
+                hists = process_one_file(path, config, args.max_events, **kw)
             except Exception as e:
                 print(f"WARNING: skipping unreadable file {path}: {e}")
                 failed.append(path)

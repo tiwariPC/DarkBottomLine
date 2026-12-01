@@ -91,3 +91,13 @@ def test_output_schema_has_the_branches():
     from darkbottomline import variables
     for name in ("weight_toppt", "weight_topptUP", "weight_topptDOWN"):
         assert any(name in str(getattr(variables, a)) for a in dir(variables) if a.isupper()), name
+
+
+def test_weighted_total_events_includes_top_weight_for_ttbar_only():
+    ev = ak.Array({"genWeight": [1.0, -2.0, 3.0],
+                   "GenPart_pdgId": [[6, -6], [6, -6], [6, -6]], "GenPart_statusFlags": [[LAST, LAST]] * 3,
+                   "GenPart_pt": [[100.0, 300.0], [200.0, 50.0], [400.0, 400.0]]})
+    w = [np.sqrt(sf(100.0) * sf(300.0)), np.sqrt(sf(200.0) * sf(50.0)), np.sqrt(sf(400.0) * sf(400.0))]
+    assert manager(TT).get_weighted_total_events(ev) == pytest.approx(w[0] - w[1] + w[2], rel=1e-12)
+    assert manager("WtoLNu-2Jets_Bin-PTLNu-100_TuneCP5").get_weighted_total_events(ev) == pytest.approx(1.0)
+    assert manager(TT, is_data=True).get_weighted_total_events(ev) == 1.0

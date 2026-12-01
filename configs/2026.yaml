@@ -183,6 +183,20 @@ btagging:
    # replaced by a full-sample-statistics version with the same structure
    # (hist_<b|c|light>_efficiency_<lwp|mwp|twp>, 6 signed-eta x 9-pt bins).
    efficiency_map: data/corrections/2026/heavyflavor_efficiency_maps_2026.root
+   # Efficiency per process group (BTV: "efficiencies should be derived individually for different groups of simulated
+   # events", e.g. ttbar vs multijet). Groups = sample-name prefixes; used by the slimmer to label its inputs and by
+   # the corrections to pick the group's map for the sample being processed (config.data.sample_name).
+   # efficiency_per_group: true uses the `__<group>` maps of the efficiency file (falls back to the inclusive map for a
+   # sample without a group, or with a warning when the file has no map for its group); false = inclusive map only.
+   efficiency_per_group: false
+   efficiency_groups:
+      ttbar: ["TTto", "TT_"]
+      singletop: ["TWminus", "TbarWplus", "TBbarQ", "TbarBQ", "TBbarto", "TbarBto"]
+      vjets: ["WtoLNu", "DYto2L", "Zto2Nu", "ZJets", "WJets"]
+      diboson: ["WW", "WZ", "ZZ"]
+      higgs: ["GluGlu", "WminusH", "WplusH", "ZH-", "VBFH", "TTH"]
+      qcd: ["QCD"]
+      signal: ["BBDM"]
 
 # Event selection (aligned with SUS-23-008)
 event_selection:

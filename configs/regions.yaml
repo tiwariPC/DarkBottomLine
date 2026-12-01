@@ -122,28 +122,137 @@ regions:
       MllMax: "<110"
       DeltaPhi: ">0.5"        # min DeltaPhi(jet, MET), was an event-selection cut (delta_phi_min); reversed (<0.5) for the QCD CRs
 
-  # QCD control regions: the SR selections with the DeltaPhi cut reversed. Disabled by default: they need event-selection
-  # outputs produced without the delta_phi_min cut (otherwise they are empty). Set `enabled: true` to switch them on.
-  "1b:CR_QCD":
+  # QCD control regions, one per physics region: the same selection with the DeltaPhi cut reversed (min DeltaPhi(jet, MET) < 0.5).
+  # They are the QCD CRs of the data-driven estimate (configs/qcd.yaml, `qcd_region`); the estimate fits their DeltaPhi tail and
+  # extrapolates it to DeltaPhi > 0.5 in the physics region. Disabled by default: they need event-selection outputs produced
+  # without the delta_phi_min cut (otherwise they are empty). Set `enabled: true` to switch them on (data/MC plots per QCD CR).
+
+  "1b:CR_QCDSR":
     enabled: false
-    description: "QCD control region, 1 b-tag category (1b SR with min DeltaPhi(jet, MET) < 0.5)"
+    description: "QCD control region of 1b:SR (1b): same selection with min DeltaPhi(jet, MET) < 0.5"
     trigger: "met"
     cuts:
       Bjet1bCond: "==1"
       Njets: "<=2"
       Nleptons: "==0"
-      DeltaPhi: "<0.5"        # reversed w.r.t. the SR
+      DeltaPhi: "<0.5"        # reversed w.r.t. the physics region
 
-  "2b:CR_QCD":
+  "2b:CR_QCDSR":
     enabled: false
-    description: "QCD control region, 2 b-tag category (2b SR with min DeltaPhi(jet, MET) < 0.5)"
+    description: "QCD control region of 2b:SR (2b): same selection with min DeltaPhi(jet, MET) < 0.5"
     trigger: "met"
     cuts:
       Bjet2bCond: "==1"
       Njets: "<=3"
       NjetsMin: ">=2"
       Nleptons: "==0"
-      DeltaPhi: "<0.5"        # reversed w.r.t. the SR
+      DeltaPhi: "<0.5"        # reversed w.r.t. the physics region
+
+  "1b:CR_QCDWmunu":
+    enabled: false
+    description: "QCD control region of 1b:CR_Wmunu (1b): same selection with min DeltaPhi(jet, MET) < 0.5"
+    trigger: "met"
+    cuts:
+      Bjet1bCond: "==1"
+      NAdditionalJets: "==0"
+      Nmuons: "==1"
+      NmuonsTight: "==1"
+      Nelectrons: "==0"
+      MET: ">100"
+      MTMin: ">0"
+      MT: "<160"
+      DeltaPhi: "<0.5"        # reversed w.r.t. the physics region
+
+  "1b:CR_QCDWenu":
+    enabled: false
+    description: "QCD control region of 1b:CR_Wenu (1b): same selection with min DeltaPhi(jet, MET) < 0.5"
+    trigger: "ele"
+    cuts:
+      Bjet1bCond: "==1"
+      NAdditionalJets: "==0"
+      Nelectrons: "==1"
+      NelectronsTight: "==1"
+      Nmuons: "==0"
+      MET: ">100"
+      MTMin: ">0"
+      MT: "<160"
+      DeltaPhi: "<0.5"        # reversed w.r.t. the physics region
+
+  "2b:CR_QCDTopmunu":
+    enabled: false
+    description: "QCD control region of 2b:CR_Topmunu (2b): same selection with min DeltaPhi(jet, MET) < 0.5"
+    trigger: "met"
+    cuts:
+      Bjet2bCond: "==1"
+      NAdditionalJets: ">=1"
+      Nmuons: "==1"
+      NmuonsTight: "==1"
+      Nelectrons: "==0"
+      MT: "<160"
+      DeltaPhi: "<0.5"        # reversed w.r.t. the physics region
+
+  "2b:CR_QCDTopenu":
+    enabled: false
+    description: "QCD control region of 2b:CR_Topenu (2b): same selection with min DeltaPhi(jet, MET) < 0.5"
+    trigger: "ele"
+    cuts:
+      Bjet2bCond: "==1"
+      NAdditionalJets: ">=1"
+      Nelectrons: "==1"
+      NelectronsTight: "==1"
+      Nmuons: "==0"
+      MT: "<160"
+      DeltaPhi: "<0.5"        # reversed w.r.t. the physics region
+
+  "1b:CR_QCDZmumu":
+    enabled: false
+    description: "QCD control region of 1b:CR_Zmumu (1b): same selection with min DeltaPhi(jet, MET) < 0.5"
+    trigger: "met"
+    cuts:
+      Njets: "<=2"
+      NmuonsZ: "==2"
+      NelectronsZ: "==0"
+      MllMin: ">70"
+      MllMax: "<110"
+      DeltaPhi: "<0.5"        # reversed w.r.t. the physics region
+
+  "1b:CR_QCDZee":
+    enabled: false
+    description: "QCD control region of 1b:CR_Zee (1b): same selection with min DeltaPhi(jet, MET) < 0.5"
+    trigger: "ele"
+    cuts:
+      Njets: "<=2"
+      NelectronsZ: "==2"
+      NmuonsZ: "==0"
+      MllMin: ">70"
+      MllMax: "<110"
+      DeltaPhi: "<0.5"        # reversed w.r.t. the physics region
+
+  "2b:CR_QCDZmumu":
+    enabled: false
+    description: "QCD control region of 2b:CR_Zmumu (2b): same selection with min DeltaPhi(jet, MET) < 0.5"
+    trigger: "met"
+    cuts:
+      Njets: "<=3"
+      NjetsMin: ">=2"
+      NmuonsZ: "==2"
+      NelectronsZ: "==0"
+      MllMin: ">70"
+      MllMax: "<110"
+      DeltaPhi: "<0.5"        # reversed w.r.t. the physics region
+
+  "2b:CR_QCDZee":
+    enabled: false
+    description: "QCD control region of 2b:CR_Zee (2b): same selection with min DeltaPhi(jet, MET) < 0.5"
+    trigger: "ele"
+    cuts:
+      Njets: "<=3"
+      NjetsMin: ">=2"
+      NelectronsZ: "==2"
+      NmuonsZ: "==0"
+      MllMin: ">70"
+      MllMax: "<110"
+      DeltaPhi: "<0.5"        # reversed w.r.t. the physics region
 
 # Global region settings
 settings:

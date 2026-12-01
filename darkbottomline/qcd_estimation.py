@@ -1,20 +1,21 @@
 """
-Data-driven QCD estimate by extrapolation in min DeltaPhi(jet, MET) (Run2 bbDM treatment, ported).
+Data-driven QCD estimate by extrapolation in min DeltaPhi(jet, MET).
 
-Method (per region, per bin of the region's fit variable):
-  1. Fill a 2D histogram (min DeltaPhi x fit variable) for data and for every MC background group,
-     applying the region cuts WITHOUT the DeltaPhi cut.
-  2. QCD2D = data - sum(MC). Bins where the QCD fraction |QCD/(QCD+MC)| <= zero_fraction are zeroed,
-     remaining negative bins are clipped to 0.
-  3. For each variable bin, fit the low-DeltaPhi shape with  p0*exp(p1*x) + p2  (Poisson likelihood,
-     bounded parameters) and sum the fitted function over the DeltaPhi > dphi_cut bins.
-  4. The yield error comes from the fit covariance (fully correlated propagation of the parameter
-     errors), and is written as the bin variance of the QCD histogram.
+Default method "tail" (per region, per bin of the region's fit variable):
+  1. Fill a 2D histogram (min DeltaPhi x fit variable) for data and for every MC background group
+     (the QCD MC group is not subtracted), applying the region cuts WITHOUT the DeltaPhi cut. The QCD CR is DeltaPhi < dphi_cut.
+  2. QCD2D = data - sum(MC) in the QCD CR. If |sum(QCD)/sum(data)| <= zero_fraction over the whole region, every bin is set to 0;
+     then every bin <= 0 is set to 0.
+  3. Tail histogram of each variable bin: bin i = QCD events above the upper edge of bin i (total minus running sum), drawn at the
+     bin centres. ROOT fit of p0*exp(p1*x)+p2 (Poisson likelihood, p0 in [0, 2e4], p2 in [0, 0.1], p1 free) over DeltaPhi in
+     [0, 0.5 / 0.4 / 0.3 for a tail maximum <= 10 / < 50 / else]; the all-variable-bins fit uses 0.4 / 0.325 and p2 <= 0.5.
+  4. Yield = hint.IntegralAndError(FindBin(0.5), FindBin(3.14)) of the fitted function / confidence-band histogram: the plain sum of the
+     fitted-function bin contents (no bin width), error = quadrature sum of the per-bin band errors.
+  The ROOT fit is reproduced bin by bin by scripts/tests against the reference scripts (bbdm_analysis/qcd_estimation).
 
-Differences with the Run2 scripts (qcd_estimation/step*_allCRs.py): the Run2 error was the quadrature
-sum of per-bin confidence-band errors (parameter correlations ignored); here the correlated propagation
-g^T C g is used. Sample-name handling uses the framework's pattern matching (no str.strip('.root')).
-There is no HEM handling (Run2 2018 only).
+Other methods: "tail_at_cut" (numpy fit of the same tail, yield = fitted tail at dphi_cut) and "spectrum" (fit of the DeltaPhi
+spectrum itself, summed above the cut). Sample-name handling uses the framework's pattern matching (no str.strip('.root')).
+There is no HEM handling (2018 only).
 """
 
 import logging
@@ -156,7 +157,7 @@ def tail_from_spectrum(h_dphi: np.ndarray, edges: np.ndarray, dphi_cut: float) -
 
 def extrapolate_bin_tail(h_dphi: np.ndarray, edges: np.ndarray, dphi_cut: float, fit_cfg: Dict[str, Any],
                          var_dphi: Optional[np.ndarray] = None) -> Tuple[float, float, Dict[str, Any]]:
-    """Run2 / paper method: fit the tail histogram over DeltaPhi in [0, fit_range] (0.3), validate in [fit_range, dphi_cut]
+    """Method "tail_at_cut": fit the tail histogram over DeltaPhi in [0, fit_range] (0.3), validate in [fit_range, dphi_cut]
     (0.3-0.5), and take the QCD yield of the SR as the fitted function at DeltaPhi = dphi_cut (the number of QCD events
     above the cut). The error is the fit covariance propagated to that point.
 
@@ -183,6 +184,244 @@ def extrapolate_bin_tail(h_dphi: np.ndarray, edges: np.ndarray, dphi_cut: float,
     info["chi2_val"] = float(np.sum((T[val] - _model(p, x[val])) ** 2 / T[val]))
     info["n_val"] = int(val.sum())
     return float(f), err, info
+
+
+# --------------------------------------------------------------------------------------
+# Default method: tail histogram, ROOT fit, yield from the fitted function (reference scripts: bbdm_analysis/qcd_estimation)
+# --------------------------------------------------------------------------------------
+
+def _root_module():
+    """PyROOT, configured quietly. The method is a ROOT fit (Minuit2, option "LFRS") with a ROOT confidence band."""
+    try:
+        import ROOT
+    except ImportError as exc:   # pragma: no cover - environment without ROOT
+        raise RuntimeError("qcd.method 'tail' needs PyROOT (the fit is a ROOT TF1 fit)") from exc
+    ROOT.gROOT.SetBatch(True)
+    ROOT.TH1.AddDirectory(False)
+    ROOT.gErrorIgnoreLevel = ROOT.kError
+    return ROOT
+
+
+def qcd_cr_2d(data2d: np.ndarray, mc_sum2d: np.ndarray, dphi_edges: np.ndarray, dphi_cut: float,
+               zero_fraction: float = 0.01) -> np.ndarray:
+    """QCD 2D histogram of the QCD CR as built in the reference step2: data - sum(MC), restricted to the QCD CR (DeltaPhi < cut).
+
+    If |sum(QCD)/sum(data)| <= 1% over the whole histogram, every bin is set to 0 (one decision per region, not per bin);
+    then every bin with content <= 0 is set to 0.
+    """
+    cr = np.asarray(dphi_edges)[1:] <= dphi_cut + 1e-9
+    d = np.where(cr[:, None], data2d, 0.0)
+    m = np.where(cr[:, None], mc_sum2d, 0.0)
+    q = d - m
+    tot = float(d.sum())
+    frac = float(q.sum()) / tot if tot != 0 else 0.0
+    if abs(frac) <= zero_fraction:
+        q = np.zeros_like(q)
+    return np.where(q <= 0.0, 0.0, q)
+
+
+def cumulative_tail(q_dphi: np.ndarray) -> np.ndarray:
+    """Tail histogram (qcdDphiCTS): bin i = (all QCD events of the variable bin) - (running sum through bin i)."""
+    return q_dphi.sum() - np.cumsum(q_dphi)
+
+
+def fit_tail_root(tail: np.ndarray, dphi_edges: np.ndarray, mode: str = "bin", p2_max: float = 0.1,
+                  p0_max: float = 2.0e4, fit_range: Optional[float] = None, dphi_cut: float = 0.5) -> Dict[str, Any]:
+    """The fit of one tail histogram (ROOT), exactly as in step3_fitQCD_binwise_allCRs.py (mode "bin") or
+    step3_fitQCD_total_allCRs.py (mode "total").
+
+    function p0*exp(p1*x)+p2 with p0 in [0, p0_max], p2 in [0, p2_max] and p1 free; binned Poisson likelihood ("LFRS") over
+    [0, fit range]; the confidence band of the fit is filled in a histogram with the DeltaPhi binning and the yield is
+    hint.IntegralAndError(FindBin(0.5), FindBin(3.14)): the plain sum of the fitted-function bin contents (no bin width),
+    error = quadrature sum of the per-bin band errors. Fit range, "bin": 0.5 / 0.4 / 0.3 for a tail maximum <= 10 / < 50 / else;
+    "total": 0.4 for a maximum < 40 else 0.325 (fit of the histogram restricted to the bins below the range).
+    fit_range: a number fixes the upper edge of the fit (and the start of the validation range, up to dphi_cut) instead of the rule
+    above. The points between the fit range and dphi_cut are the validation points: info["chi2_val"], info["ndf_val"].
+    """
+    from array import array
+
+    ROOT = _root_module()
+    edges = np.asarray(dphi_edges, dtype=float)
+    n = len(edges) - 1
+    out: Dict[str, Any] = {"fit_range": None, "params": None, "tail": np.asarray(tail, dtype=float),
+                           "x": 0.5 * (edges[:-1] + edges[1:]), "yield": 0.0, "error": 0.0, "mode": mode}
+    h = ROOT.TH1F("qcd_tail_tail", "qcd_tail_tail", n, array("d", edges))
+    for i, v in enumerate(tail):
+        h.SetBinContent(i + 1, float(v))
+    h.Sumw2()
+    hmax = h.GetMaximum()
+    if mode == "total":
+        fit_hi = float(fit_range) if fit_range is not None else (0.4 if hmax < 40 else 0.325)
+        bins_in_use = [e for e in edges if e < fit_hi]
+        to_fit = ROOT.TH1F("qcd_tail_tofit", "qcd_tail_tofit", len(bins_in_use) - 1, array("d", bins_in_use))
+        for i in range(1, len(bins_in_use) + 1):
+            to_fit.SetBinContent(i, h.GetBinContent(i))
+        empty = to_fit.Integral() <= 0
+    else:
+        fit_hi = float(fit_range) if fit_range is not None else (0.5 if hmax <= 10 else (0.4 if hmax < 50 else 0.3))
+        bins_in_use = [e for e in edges if e <= fit_hi]
+        to_fit = h
+        probe = ROOT.TH1F("qcd_tail_probe", "qcd_tail_probe", len(bins_in_use) - 1, array("d", bins_in_use))
+        for i in range(1, len(bins_in_use) + 1):
+            probe.SetBinContent(i, h.GetBinContent(i))
+        empty = probe.Integral() <= 0
+    if empty:
+        return out
+    f = ROOT.TF1("qcd_tail_f", "[0]*exp([1]*x)+[2]", 0, fit_hi)
+    f.SetParLimits(0, 0.0, p0_max)
+    f.SetParLimits(2, 0.0, p2_max)
+    res = to_fit.Fit(f, "LFRSQ", "", 0, fit_hi)
+    hint = ROOT.TH1D("qcd_tail_hint", "qcd_tail_hint", n, array("d", edges))
+    ROOT.TVirtualFitter.GetFitter().GetConfidenceIntervals(hint)
+    err = array("d", [0.0])
+    integral = hint.IntegralAndError(hint.FindBin(0.5), hint.FindBin(3.14), err)
+    cov = np.zeros((3, 3))
+    try:
+        cm = res.GetCovarianceMatrix()
+        for a in range(3):
+            for b in range(3):
+                cov[a, b] = cm[a][b]
+    except Exception:   # pragma: no cover
+        pass
+    xc = out["x"]
+    val = (xc > fit_hi) & (xc < dphi_cut) & (out["tail"] > 0)
+    fv = np.array([f.Eval(v) for v in xc[val]])
+    chi_val = float(np.sum((out["tail"][val] - fv) ** 2 / np.clip(out["tail"][val], 1.0, None))) if val.any() else 0.0
+    out.update({"chi2_val": chi_val, "ndf_val": int(val.sum())})
+    out.update({"fit_range": fit_hi, "params": [f.GetParameter(i) for i in range(3)],
+                "param_errors": [f.GetParError(i) for i in range(3)], "cov": cov.tolist(),
+                "chi2": float(f.GetChisquare()), "ndf": int(f.GetNDF()),
+                "yield": float(integral), "error": float(err[0]),
+                "hint": np.array([hint.GetBinContent(i + 1) for i in range(n)]),
+                "hint_err": np.array([hint.GetBinError(i + 1) for i in range(n)])})
+    return out
+
+
+# --------------------------------------------------------------------------------------
+# Binning-independent method: fit of the DeltaPhi spectrum as a density, yield = its integral above the cut
+# --------------------------------------------------------------------------------------
+
+def _density_bin_integrals(p: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """Integral over [lo, hi] of f(x) = p0*exp(p1*x) + p2 (events per unit DeltaPhi)."""
+    p0, p1, p2 = p
+    if abs(p1) < 1e-9:
+        return p0 * (hi - lo) + p2 * (hi - lo)
+    return p0 / p1 * (np.exp(p1 * hi) - np.exp(p1 * lo)) + p2 * (hi - lo)
+
+
+def fit_spectrum_density(n: np.ndarray, edges: np.ndarray, fit_hi: float, dphi_cut: float, p0_max: float = 1.0e9,
+                         function: str = "exp_const", p1_bounds: Sequence[float] = (-100.0, -1e-3),
+                         p2_max: Optional[float] = None, top: float = 3.14) -> Dict[str, Any]:
+    """Poisson fit of the QCD events per DeltaPhi bin n (QCD CR bins up to fit_hi) with the density f(x) = p0*exp(p1*x) + p2, the
+    expected content of a bin being the integral of f over the bin, so the result does not depend on the binning. The yield is
+    the integral of f from dphi_cut to `top`; its error propagates the fit covariance (g^T C g).
+
+    function "exp": p2 = 0. p2_max None: the floor is bounded by the lowest density seen in the fitted bins (events per unit DeltaPhi).
+    Returns {"yield", "error", "params" (None for an empty histogram), "cov", "fit_range", "chi2", "ndf", ...}.
+    """
+    from scipy.optimize import minimize
+
+    edges = np.asarray(edges, dtype=float)
+    lo, hi = edges[:-1], edges[1:]
+    w = hi - lo
+    sel = hi <= fit_hi + 1e-9
+    nn = np.clip(np.asarray(n, dtype=float), 0.0, None)
+    out: Dict[str, Any] = {"yield": 0.0, "error": 0.0, "params": None, "fit_range": fit_hi, "edges": edges, "counts": nn}
+    if sel.sum() < 3 or nn[sel].sum() <= 0:
+        return out
+    dens = nn[sel] / w[sel]
+    pos = dens[dens > 0]
+    p2_cap = 0.0 if function == "exp" else (float(pos.min()) if p2_max is None else float(p2_max))
+    bounds = [(0.0, p0_max), (float(p1_bounds[0]), float(p1_bounds[1])), (0.0, p2_cap)]
+    L, H, N = lo[sel], hi[sel], nn[sel]
+
+    def nll(q):
+        mu = np.clip(_density_bin_integrals(q, L, H), 1e-12, None)
+        return float(np.sum(mu - N * np.log(mu)))
+
+    best = None
+    for p1 in (-3.0, -8.0, -20.0):
+        for f2 in (0.0, 0.5):
+            init = np.array([min(float(dens[:3].mean()) * 1.0, p0_max), p1, min(p2_cap * f2, p2_cap)])
+            res = minimize(nll, init, method="L-BFGS-B", bounds=bounds)
+            if best is None or res.fun < best.fun:
+                best = res
+    p = np.asarray(best.x, dtype=float)
+    free = [i for i in range(3) if not (np.isclose(p[i], bounds[i][0], atol=1e-9) or np.isclose(p[i], bounds[i][1], atol=1e-9 * max(1.0, abs(bounds[i][1]))))]
+    cov = np.zeros((3, 3))
+    if free:
+        steps = np.maximum(np.abs(p) * 1e-3, 1e-6)
+
+        def f_free(qv):
+            full = p.copy(); full[free] = qv
+            return nll(full)
+
+        Hs = _numerical_hessian(f_free, p[free], steps[free])
+        try:
+            cf = np.linalg.pinv(Hs); cf = 0.5 * (cf + cf.T)
+            for a_, i in enumerate(free):
+                for b_, j in enumerate(free):
+                    cov[i, j] = cf[a_, b_]
+        except np.linalg.LinAlgError:
+            pass
+    a, b = float(dphi_cut), float(top)
+    Y = float(_density_bin_integrals(p, np.array([a]), np.array([b]))[0])
+    e1 = (np.exp(p[1] * b) - np.exp(p[1] * a)) / p[1] if abs(p[1]) > 1e-9 else (b - a)
+    d1 = p[0] * ((b * np.exp(p[1] * b) - a * np.exp(p[1] * a)) / p[1] - (np.exp(p[1] * b) - np.exp(p[1] * a)) / p[1] ** 2) if abs(p[1]) > 1e-9 else 0.0
+    g = np.array([e1, d1, b - a])
+    mu = _density_bin_integrals(p, L, H)
+    ok = mu > 0
+    out.update({"yield": Y, "error": float(np.sqrt(max(g @ cov @ g, 0.0))), "params": p.tolist(), "cov": cov.tolist(),
+                "chi2": float(np.sum((N[ok] - mu[ok]) ** 2 / mu[ok])), "ndf": int(max(sel.sum() - len(free), 1))})
+    return out
+
+
+def estimate_region_spectrum_cr(data2d: np.ndarray, data_var2d: np.ndarray, mc_sum2d: np.ndarray, mc_var2d: np.ndarray,
+                                dphi_edges: np.ndarray, qcd_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Binning-independent estimate: QCD CR = data - MC (zeroed as a whole if <= zero_fraction, negative bins clipped), one density
+    fit per variable bin of the DeltaPhi spectrum over [0, spectrum_fit_range], yield = integral above dphi_cut."""
+    edges = np.asarray(dphi_edges, dtype=float)
+    cut = float(qcd_cfg["dphi_cut"])
+    q2d = qcd_cr_2d(data2d, mc_sum2d, edges, cut, float(qcd_cfg.get("zero_fraction", 0.01)))
+    cr = (edges[1:] <= cut + 1e-9)[:, None]
+    var2d = np.where(q2d > 0, np.where(cr, data_var2d + mc_var2d, 0.0), 0.0)
+    fc = qcd_cfg["fit"]
+    nvar = q2d.shape[1]
+    values, errors, infos = np.zeros(nvar), np.zeros(nvar), []
+    for j in range(nvar):
+        info = fit_spectrum_density(q2d[:, j], edges, float(fc.get("spectrum_fit_range", 0.5)), cut,
+                                    float(fc.get("p0_max_density", 1.0e9)), fc.get("spectrum_function", fc.get("function", "exp_const")),
+                                    fc.get("spectrum_p1_bounds", (-100.0, -1e-3)), fc.get("p2_max_density"))
+        values[j], errors[j] = info["yield"], info["error"]
+        infos.append(info)
+    return {"values": values, "variances": errors ** 2, "qcd2d": q2d, "qcd_var2d": var2d, "fit_info": infos}
+
+
+def _tail_fit_range(fit_cfg: Dict[str, Any]) -> Optional[float]:
+    """fit.tail_fit_range: "auto" (null) = the range follows the tail maximum (0.5 / 0.4 / 0.3 per variable bin; 0.4 / 0.325 for all bins),
+    a number = the same fit upper edge everywhere (the validation range is then the points from there to dphi_cut)."""
+    v = fit_cfg.get("tail_fit_range", "auto")
+    return None if v is None or str(v).lower() == "auto" else float(v)
+
+
+def estimate_region_tail(data2d: np.ndarray, data_var2d: np.ndarray, mc_sum2d: np.ndarray, mc_var2d: np.ndarray,
+                         dphi_edges: np.ndarray, qcd_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Estimate of one region: QCD CR (DeltaPhi < cut) 2D histogram, tail per variable bin, ROOT fit, yield = sum of the
+    fitted function over the bins DeltaPhi >= 0.5 (see fit_tail_root)."""
+    edges = np.asarray(dphi_edges, dtype=float)
+    cut = float(qcd_cfg["dphi_cut"])
+    q2d = qcd_cr_2d(data2d, mc_sum2d, edges, cut, float(qcd_cfg.get("zero_fraction", 0.01)))
+    cr = (edges[1:] <= cut + 1e-9)[:, None]
+    var2d = np.where(q2d > 0, np.where(cr, data_var2d + mc_var2d, 0.0), 0.0)
+    fc = qcd_cfg["fit"]
+    nvar = q2d.shape[1]
+    values, errors, infos = np.zeros(nvar), np.zeros(nvar), []
+    for j in range(nvar):
+        info = fit_tail_root(cumulative_tail(q2d[:, j]), edges, "bin", float(fc.get("p2_max", 0.1)), float(fc.get("p0_max", 2.0e4)),
+                             _tail_fit_range(fc), cut)
+        values[j], errors[j] = info["yield"], info["error"]
+        infos.append(info)
+    return {"values": values, "variances": errors ** 2, "qcd2d": q2d, "qcd_var2d": var2d, "fit_info": infos}
 
 
 # --------------------------------------------------------------------------------------
@@ -216,17 +455,48 @@ def blind_above_cut(data2d: np.ndarray, data_var2d: np.ndarray, dphi_edges: np.n
     return d, v
 
 
-def estimate_region_from_2d(data2d, data_var2d, mc_sum2d, mc_var2d, dphi_edges, qcd_cfg
+def estimate_region_from_2d(data2d, data_var2d, mc_sum2d, mc_var2d, dphi_edges, qcd_cfg,
+                            qcdmc2d: Optional[np.ndarray] = None, qcdmc_var2d: Optional[np.ndarray] = None
                             ) -> Dict[str, Any]:
-    """From the (dphi x variable) 2D histograms to the QCD yield in the dphi > cut region per variable bin."""
+    """From the (dphi x variable) 2D histograms to the QCD yield in the dphi > cut region per variable bin.
+
+    Hybrid (qcdmc2d given, config qcd.mc_hybrid): the QCD MC (full DeltaPhi range) is treated as part of the MC. The CR residual
+    data - (all MC incl. the QCD MC) is extrapolated with the configured method, and the QCD MC above the cut is added bin by bin:
+        QCD(dphi > cut) = extrapolation(data - MC - QCD MC) + QCD MC(dphi > cut)
+    qcd.mc_hybrid_uncertainty is the relative uncertainty of the QCD MC piece (added in quadrature to its statistical one).
+    """
+    if qcdmc2d is None:
+        return _estimate_region_core(data2d, data_var2d, mc_sum2d, mc_var2d, dphi_edges, qcd_cfg)
+    edges = np.asarray(dphi_edges, dtype=float)
+    cut = float(qcd_cfg["dphi_cut"])
+    cr = (edges[1:] <= cut + 1e-9)[:, None]
+    qv = np.zeros_like(qcdmc2d) if qcdmc_var2d is None else qcdmc_var2d
+    res = _estimate_region_core(data2d, data_var2d, mc_sum2d + np.where(cr, qcdmc2d, 0.0), mc_var2d + np.where(cr, qv, 0.0),
+                                edges, qcd_cfg)
+    above = qcdmc2d[~cr[:, 0], :].sum(axis=0)
+    above_var = qv[~cr[:, 0], :].sum(axis=0) + (float(qcd_cfg.get("mc_hybrid_uncertainty", 0.5)) * above) ** 2
+    res["extrapolated"] = res["values"].copy()
+    res["qcd_mc_above_cut"] = above
+    res["values"] = res["values"] + above
+    res["variances"] = res["variances"] + above_var
+    return res
+
+
+def _estimate_region_core(data2d, data_var2d, mc_sum2d, mc_var2d, dphi_edges, qcd_cfg
+                          ) -> Dict[str, Any]:
+    """The configured extrapolation (method tail / tail_at_cut / spectrum / spectrum_cr) of data - MC in the QCD CR."""
     data2d, data_var2d = blind_above_cut(data2d, data_var2d, np.asarray(dphi_edges), float(qcd_cfg["dphi_cut"]))
+    if qcd_cfg.get("method", "tail") == "spectrum_cr":
+        return estimate_region_spectrum_cr(data2d, data_var2d, mc_sum2d, mc_var2d, dphi_edges, qcd_cfg)
+    if qcd_cfg.get("method", "tail") == "tail":
+        return estimate_region_tail(data2d, data_var2d, mc_sum2d, mc_var2d, dphi_edges, qcd_cfg)
     qcd2d, var2d = subtract_mc(data2d, data_var2d, mc_sum2d, mc_var2d, qcd_cfg.get("zero_fraction", 0.01))
     nvar = qcd2d.shape[1]
     values = np.zeros(nvar)
     errors = np.zeros(nvar)
     infos = []
     for j in range(nvar):
-        _fn = extrapolate_bin_tail if qcd_cfg.get("method", "tail") == "tail" else extrapolate_bin
+        _fn = extrapolate_bin_tail if qcd_cfg.get("method", "tail") == "tail_at_cut" else extrapolate_bin
         y, e, info = _fn(qcd2d[:, j], np.asarray(dphi_edges), float(qcd_cfg["dphi_cut"]), qcd_cfg["fit"], var2d[:, j])
         values[j], errors[j] = y, e
         infos.append(info)
@@ -243,6 +513,22 @@ def region_without_dphi(region_cfg: Dict[str, Any], name: str):
     cfg = dict(region_cfg)
     cfg["cuts"] = {k: v for k, v in region_cfg.get("cuts", {}).items() if k != "DeltaPhi"}
     return Region(name, cfg)
+
+
+def qcd_region_config(regions_cfg: Dict[str, Any], region: str, qcd_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The QCD CR definition of a physics region: the region named by `qcd.regions[region].qcd_region` (e.g. 1b:CR_QCDWmunu), or the
+    physics region itself when none is named / defined (the QCD CR is then the same selection with the DeltaPhi cut dropped).
+
+    The named QCD region must have the same selection as the physics region apart from the DeltaPhi cut (checked; a mismatch raises).
+    """
+    name = (qcd_cfg.get("regions", {}).get(region, {}) or {}).get("qcd_region")
+    if not name or name not in regions_cfg:
+        return regions_cfg[region]
+    strip = lambda cfg: {k: v for k, v in cfg.get("cuts", {}).items() if k != "DeltaPhi"}
+    phys, qcd = regions_cfg[region], regions_cfg[name]
+    if strip(phys) != strip(qcd) or phys.get("trigger") != qcd.get("trigger"):
+        raise ValueError(f"QCD region {name} differs from {region} by more than the DeltaPhi cut")
+    return qcd
 
 
 def _variable_branch(var: str) -> str:
@@ -313,7 +599,7 @@ def run_estimation(input_folder: str, plot_manager, regions_cfg: Dict[str, Any],
 
     region_objs, variables, var_edges = {}, {}, {}
     for r in targets:
-        region_objs[r] = region_without_dphi(regions_cfg[r], r)
+        region_objs[r] = region_without_dphi(qcd_region_config(regions_cfg, r, qcd_cfg), r)
         variables[r] = qcd_cfg["regions"][r]["variable"]
         edges = plot_manager._build_bins_from_config(variables[r])
         if edges is None:
@@ -355,17 +641,56 @@ def run_estimation(input_folder: str, plot_manager, regions_cfg: Dict[str, Any],
                 data[r][1] += h2
             logging.info("[QCD][Data:%s] %s", label, path.name)
 
+    qcdmc = None
+    if qcd_cfg.get("mc_hybrid", False):
+        qcdmc = fill_mc_group_2d(input_folder, plot_manager, regions_cfg, qcd_cfg, cross_sections, luminosity,
+                                 qcd_cfg.get("mc_hybrid_group", "QCD"), regions)
     results = {}
     for r in targets:
-        res = estimate_region_from_2d(data[r][0], data[r][1], mc[r][0], mc[r][1], dphi_edges, qcd_cfg)
+        res = estimate_region_from_2d(data[r][0], data[r][1], mc[r][0], mc[r][1], dphi_edges, qcd_cfg,
+                                      None if qcdmc is None else qcdmc[r]["h"], None if qcdmc is None else qcdmc[r]["h2"])
         _d, _dv = blind_above_cut(data[r][0], data[r][1], dphi_edges, float(qcd_cfg["dphi_cut"]))
         res["raw2d"] = {"data": _d, "data_var": _dv, "mc": mc[r][0], "mc_var": mc[r][1]}
+        if qcdmc is not None:
+            res["raw2d"]["qcdmc"], res["raw2d"]["qcdmc_var"] = qcdmc[r]["h"], qcdmc[r]["h2"]
         res["edges"] = var_edges[r]
         res["variable"] = variables[r]
         res["dphi_edges"] = dphi_edges
         results[r] = res
         logging.info("[QCD] %s (%s): yields=%s", r, variables[r], np.round(res["values"], 3).tolist())
     return results
+
+
+def fill_mc_group_2d(input_folder: str, plot_manager, regions_cfg: Dict[str, Any], qcd_cfg: Dict[str, Any],
+                     cross_sections: Dict[str, float], luminosity: float, group: str = "QCD",
+                     regions: Optional[Sequence[str]] = None) -> Dict[str, Dict[str, Any]]:
+    """The (DeltaPhi x variable) 2D histogram of ONE MC process group (default the QCD MC) per region, filled with the region cuts
+    without the DeltaPhi cut, over the full DeltaPhi range: {region: {"h", "h2", "dphi_edges", "var_edges", "variable"}}.
+    Used for closure tests of the estimate (the QCD MC above the cut is the truth)."""
+    from .plotting import _find_xsec
+
+    dphi_edges = np.asarray(qcd_cfg.get("dphi_edges") or DEFAULT_DPHI_EDGES, dtype=float)
+    targets = [r for r in qcd_cfg["regions"] if regions is None or r in regions]
+    region_objs, variables, var_edges = {}, {}, {}
+    for r in targets:
+        region_objs[r] = region_without_dphi(qcd_region_config(regions_cfg, r, qcd_cfg), r)
+        variables[r] = qcd_cfg["regions"][r]["variable"]
+        var_edges[r] = np.asarray(plot_manager._build_bins_from_config(variables[r]), dtype=float)
+    out = {r: {"h": np.zeros((len(dphi_edges) - 1, len(var_edges[r]) - 1)), "h2": None, "dphi_edges": dphi_edges,
+               "var_edges": var_edges[r], "variable": variables[r]} for r in targets}
+    for r in targets:
+        out[r]["h2"] = np.zeros_like(out[r]["h"])
+    for path in plot_manager._resolve_group_files(input_folder, plot_manager.process_groups[group]):
+        if path.suffix != ".root":
+            continue
+        stem = path.stem.replace("_EVENTSELECTION", "")
+        xsec = _find_xsec(path.stem, cross_sections) or _find_xsec(stem, cross_sections) or _find_xsec(path.name, cross_sections)
+        wte = _read_wte(path)
+        scale = (luminosity * xsec * 1000.0) / wte if xsec is not None and wte > 0 else (luminosity / wte if wte > 0 else 1.0)
+        for r, (h, h2) in fill_file_2d(path, region_objs, variables, var_edges, dphi_edges, False, scale).items():
+            out[r]["h"] += h
+            out[r]["h2"] += h2
+    return out
 
 
 # --------------------------------------------------------------------------------------
@@ -460,9 +785,13 @@ def estimate_from_saved_2d(path: str, qcd_cfg: Dict[str, Any], regions: Optional
     for r in names:
         if regions is not None and r not in regions:
             continue
+        hybrid = bool(qcd_cfg.get("mc_hybrid", False)) and f"{r}|qcdmc" in z.files
+        if qcd_cfg.get("mc_hybrid", False) and not hybrid:
+            logging.warning("[QCD] mc_hybrid is on but the cache has no QCD MC for %s: plain estimate", r)
         res = estimate_region_from_2d(z[f"{r}|data"], z[f"{r}|data_var"], z[f"{r}|mc"], z[f"{r}|mc_var"],
-                                      z[f"{r}|dphi_edges"], qcd_cfg)
-        res["raw2d"] = {k: z[f"{r}|{k}"] for k in ("data", "data_var", "mc", "mc_var")}
+                                      z[f"{r}|dphi_edges"], qcd_cfg,
+                                      z[f"{r}|qcdmc"] if hybrid else None, z[f"{r}|qcdmc_var"] if hybrid else None)
+        res["raw2d"] = {k: z[f"{r}|{k}"] for k in ("data", "data_var", "mc", "mc_var") + (("qcdmc", "qcdmc_var") if hybrid else ())}
         res["raw2d"]["data"], res["raw2d"]["data_var"] = blind_above_cut(
             res["raw2d"]["data"], res["raw2d"]["data_var"], z[f"{r}|dphi_edges"], float(qcd_cfg["dphi_cut"]))
         res["edges"] = z[f"{r}|var_edges"]
@@ -484,7 +813,7 @@ def plot_fits(results: Dict[str, Dict[str, Any]], output_dir: str, qcd_cfg: Dict
               lumi: Optional[float] = None, formats: Sequence[str] = ("png", "pdf")) -> List[str]:
     """One plot per region and variable bin (plus one for the sum of all bins): the QCD CR points with the fit.
 
-    method "tail" (default, the paper figure): y = QCD events of the CR above each DeltaPhi threshold, black = points used
+    method "tail_at_cut" (fit value at the cut): y = QCD events of the CR above each DeltaPhi threshold, black = points used
     in the fit (DeltaPhi <= fit_range), magenta = validation points (fit_range to dphi_cut), red = fit (solid in the fit range,
     dashed beyond), green = +-1 sigma band from the fit covariance, blue dashed line = dphi_cut; the yield is the fit at the cut.
     method "spectrum": the same for the DeltaPhi spectrum itself.
@@ -495,7 +824,11 @@ def plot_fits(results: Dict[str, Dict[str, Any]], output_dir: str, qcd_cfg: Dict
     import mplhep as hep
 
     method = qcd_cfg.get("method", "tail")
-    fit_fn = extrapolate_bin_tail if method == "tail" else extrapolate_bin
+    if method == "tail":
+        return _plot_fits_tail(results, output_dir, qcd_cfg, lumi, formats)
+    if method == "spectrum_cr":
+        return _plot_fits_spectrum_cr(results, output_dir, qcd_cfg, lumi, formats)
+    fit_fn = extrapolate_bin_tail if method == "tail_at_cut" else extrapolate_bin
     written: List[str] = []
     cut = float(qcd_cfg["dphi_cut"])
     xmax_plot = 1.0
@@ -526,7 +859,7 @@ def plot_fits(results: Dict[str, Dict[str, Any]], output_dir: str, qcd_cfg: Dict
                       f"{region}\n{var_label} [{vedges[0]:g}, {vedges[-1]:g}]{unit}", sum_bins))
         for tag, h, var, info, y_val, y_err, title, extra in items:
             fig, ax = plt.subplots(figsize=(10, 10))
-            if method == "tail":
+            if method == "tail_at_cut":
                 px, ph = tail_from_spectrum(h, edges, cut)
                 pe = np.sqrt(ph)                      # TH1 default error of a histogram filled without errors (Run2)
                 pm = (px < cut - 1e-9) & (ph > 0)
@@ -540,7 +873,7 @@ def plot_fits(results: Dict[str, Dict[str, Any]], output_dir: str, qcd_cfg: Dict
                 used = px <= hi + 1e-9
                 ax.errorbar(px[pm & used], ph[pm & used], yerr=pe[pm & used], fmt="o", color="k", ms=6, label="Used for fit")
                 ax.errorbar(px[pm & ~used], ph[pm & ~used], yerr=pe[pm & ~used], fmt="o", color="magenta", ms=6,
-                            label="Validation" if method == "tail" else "All points")
+                            label="Validation" if method == "tail_at_cut" else "All points")
                 x = np.linspace(0.0, xmax_plot, 400)
                 f = _model(p, x)
                 g = np.stack([np.exp(p[1] * x), p[0] * x * np.exp(p[1] * x), np.ones_like(x)])
@@ -552,7 +885,7 @@ def plot_fits(results: Dict[str, Dict[str, Any]], output_dir: str, qcd_cfg: Dict
                 if "chi2" in info:
                     ax.text(0.97, 0.60, rf"$\chi^2$/ndf = {info['chi2']:.2f}/{info['ndf']}", transform=ax.transAxes,
                             fontsize=24, ha="right", va="top")
-                ax.text(0.97, 0.52, f"yield ($\\Delta\\phi>{cut}$)\n= {y_val:.1f} $\\pm$ {y_err:.1f}",
+                ax.text(0.97, 0.455, f"yield ($\\Delta\\phi>{cut}$)\n= {y_val:.1f} $\\pm$ {y_err:.1f}",
                         transform=ax.transAxes, fontsize=24, ha="right", va="top")
                 lines = [extra] if extra else []
                 if lines:
@@ -572,6 +905,178 @@ def plot_fits(results: Dict[str, Dict[str, Any]], output_dir: str, qcd_cfg: Dict
             ax.text(0.04, 0.96, title, transform=ax.transAxes, fontsize=22, fontweight="bold", va="top")
             hep.cms.label(llabel="Work in progress", data=True, lumi=lumi, com=13.6, loc=0, ax=ax)
             ax.legend(loc="upper right", fontsize=18, frameon=False)
+            for fmt in formats:
+                path = out_dir / f"qcd_fit_{cat}_{rdir}_{res['variable']}_{tag}.{fmt}"
+                fig.savefig(path, dpi=130, bbox_inches="tight")
+                written.append(str(path))
+            plt.close(fig)
+    matplotlib.rcParams.update(_rc_backup)
+    return written
+
+
+def _plot_fits_tail(results: Dict[str, Dict[str, Any]], output_dir: str, qcd_cfg: Dict[str, Any],
+                    lumi: Optional[float] = None, formats: Sequence[str] = ("png", "pdf")) -> List[str]:
+    """Fit plots (Overlay_binned_fitted_* style): the tail histogram (QCD CR events above each DeltaPhi value, drawn at the bin
+    centres) with the points used in the fit (black, bin centres up to the fit range), the remaining points (magenta), the ROOT fit
+    (solid in the fit range, dashed beyond) and the ROOT confidence band (green). One plot per variable bin plus the all-bins fit
+    (step3_fitQCD_total: own fit range and p2 limit)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import mplhep as hep
+
+    written: List[str] = []
+    cut = float(qcd_cfg["dphi_cut"])
+    fc = qcd_cfg["fit"]
+    _rc_backup = matplotlib.rcParams.copy()
+    plt.style.use(hep.style.CMS)
+    for region, res in results.items():
+        cat, rdir = region_file_stem(region)
+        out_dir = Path(output_dir) / f"{cat}_{rdir}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        edges = np.asarray(res["dphi_edges"])
+        vedges = np.asarray(res["edges"])
+        var_label = _VARIABLE_LATEX.get(res["variable"], res["variable"])
+        unit = _VARIABLE_UNIT.get(res["variable"], "")
+        items = []
+        for j, info_j in enumerate(res["fit_info"]):
+            items.append((f"bin{j + 1}", info_j, f"{region}\n{var_label} $\\in$ [{vedges[j]:g}, {vedges[j + 1]:g}){unit}", None))
+        q_all = res["qcd2d"].sum(axis=1)
+        info_all = fit_tail_root(cumulative_tail(q_all), edges, "total", float(fc.get("p2_max_total", 0.5)), float(fc.get("p0_max_total", 1.0e7)), _tail_fit_range(fc), cut)
+        sum_bins = f"$\\Sigma$ per-bin fits\n= {res['values'].sum():.1f} $\\pm$ {np.sqrt(res['variances'].sum()):.1f}"
+        items.append(("allBins", info_all, f"{region}\n{var_label} [{vedges[0]:g}, {vedges[-1]:g}]{unit}", sum_bins))
+        for tag, info, title, extra in items:
+            fig, ax = plt.subplots(figsize=(10, 10))
+            px, ph = info["x"], info["tail"]
+            cmax = None   # highest curve / band value in the text area (right part of the plot)
+            pm = (ph > 1e-6 * max(float(ph.max()), 1.0)) & (px < 1.0)   # the running-sum subtraction leaves ~1e-12 residues above the cut
+            if info.get("params") is None:
+                ax.text(0.5, 0.5, "no QCD in this bin", transform=ax.transAxes, ha="center")
+                pos = ph[pm]
+            else:
+                p = np.asarray(info["params"]); hi = info["fit_range"]
+                pe = np.sqrt(np.clip(ph, 0, None))
+                used = px <= hi
+                ax.errorbar(px[pm & used], ph[pm & used], yerr=pe[pm & used], fmt="o", color="k", ms=6, label="Used for fit")
+                ax.errorbar(px[pm & ~used], ph[pm & ~used], yerr=pe[pm & ~used], fmt="o", color="magenta", ms=6, label="All points")
+                x = np.linspace(0.0, 1.0, 400)
+                f = _model(p, x)
+                bm = px < 1.0
+                right = (x >= 0.55)
+                cmax = max(float(f[right].max()), float((info["hint"] + info["hint_err"])[(px >= 0.55) & bm].max()))
+                ax.fill_between(px[bm], np.clip(info["hint"][bm] - info["hint_err"][bm], 1e-3, None),
+                                info["hint"][bm] + info["hint_err"][bm], color="#90ee90", alpha=0.8, label="Confidence band")
+                inr = x <= hi
+                ax.plot(x[inr], f[inr], "r-", lw=2, label="Fit")
+                ax.plot(x[~inr], f[~inr], "r--", lw=2, label="Fit function")
+                ax.text(0.97, 0.725, rf"$\chi^2$/ndf = {info['chi2']:.2f}/{info['ndf']}" + "\n"
+                        + f"p0 = {p[0]:.2f} $\\pm$ {info['param_errors'][0]:.2f}\n"
+                        + f"p1 = {p[1]:.2f} $\\pm$ {info['param_errors'][1]:.2f}\n"
+                        + f"p2 = {p[2]:.2f} $\\pm$ {info['param_errors'][2]:.2f}"
+                        + (f"\n$\\chi^2_{{val}}$/n = {info['chi2_val']:.1f}/{info['ndf_val']}" if info.get("ndf_val") else ""),
+                        transform=ax.transAxes, fontsize=20, ha="right", va="top")
+                ax.text(0.97, 0.455, f"yield ($\\Delta\\phi>{cut}$)\n= {info['yield']:.1f} $\\pm$ {info['error']:.1f}",
+                        transform=ax.transAxes, fontsize=22, ha="right", va="top")
+                if extra:
+                    ax.text(0.97, 0.345, extra, transform=ax.transAxes, fontsize=22, ha="right", va="top")
+                pos = ph[pm]
+            ax.axvline(cut, color="b", ls=":", lw=1.5)
+            ax.text(cut - 0.015, 0.80, f"QCD CR\n($\\Delta\\phi<{cut}$)", transform=ax.transAxes, ha="right", va="center", color="b", fontsize=22)
+            ax.text(cut + 0.015, 0.80, f"Analysis\n($\\Delta\\phi>{cut}$)", transform=ax.transAxes, ha="left", va="center", color="b", fontsize=22)
+            ax.set_yscale("log")
+            ymin = max(0.3 * (pos.min() if pos.size else 1.0), 1e-2)
+            if cmax is None:
+                ymax = 20 * (pos.max() if pos.size else 10.0)
+            else:   # headroom: the fit curve and band right of 0.55 stay in the lower third, the legend and the text above
+                ymax = max(ymin * (max(cmax, 10 * ymin) / ymin) ** (1 / 0.32), 30 * (pos.max() if pos.size else 10.0))
+            ax.set_ylim(ymin, ymax)
+            ax.set_xlim(0, 1.0)
+            ax.set_xlabel(r"min($\Delta\phi$(jet, $\vec{p}_T^{miss}$))")
+            ax.set_ylabel("Events above $\\Delta\\phi$")
+            ax.text(0.04, 0.96, title, transform=ax.transAxes, fontsize=22, fontweight="bold", va="top")
+            hep.cms.label(llabel="Work in progress", data=True, lumi=lumi, com=13.6, loc=0, ax=ax)
+            ax.legend(loc="upper right", fontsize=16, frameon=False, bbox_to_anchor=(1.0, 1.0))
+            for fmt in formats:
+                path = out_dir / f"qcd_fit_{cat}_{rdir}_{res['variable']}_{tag}.{fmt}"
+                fig.savefig(path, dpi=130, bbox_inches="tight")
+                written.append(str(path))
+            plt.close(fig)
+    matplotlib.rcParams.update(_rc_backup)
+    return written
+
+
+def _plot_fits_spectrum_cr(results: Dict[str, Dict[str, Any]], output_dir: str, qcd_cfg: Dict[str, Any],
+                           lumi: Optional[float] = None, formats: Sequence[str] = ("png", "pdf")) -> List[str]:
+    """Fit plots of method "spectrum_cr": the QCD CR events per unit DeltaPhi (QCD = data - MC) with the density fit, its +-1 sigma band
+    from the covariance, and the yield = integral of the fit above the cut. One plot per variable bin plus the all-bins fit."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import mplhep as hep
+
+    written: List[str] = []
+    cut = float(qcd_cfg["dphi_cut"])
+    fc = qcd_cfg["fit"]
+    fit_hi = float(fc.get("spectrum_fit_range", 0.5))
+    _rc_backup = matplotlib.rcParams.copy()
+    plt.style.use(hep.style.CMS)
+    for region, res in results.items():
+        cat, rdir = region_file_stem(region)
+        out_dir = Path(output_dir) / f"{cat}_{rdir}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        edges = np.asarray(res["dphi_edges"]); centres = 0.5 * (edges[:-1] + edges[1:]); w = np.diff(edges)
+        vedges = np.asarray(res["edges"])
+        var_label = _VARIABLE_LATEX.get(res["variable"], res["variable"])
+        unit = _VARIABLE_UNIT.get(res["variable"], "")
+        items = [(f"bin{j + 1}", res["fit_info"][j], res["qcd2d"][:, j],
+                  f"{region}\n{var_label} $\\in$ [{vedges[j]:g}, {vedges[j + 1]:g}){unit}", None) for j in range(len(res["fit_info"]))]
+        q_all = res["qcd2d"].sum(axis=1)
+        info_all = fit_spectrum_density(q_all, edges, fit_hi, cut, float(fc.get("p0_max_density", 1.0e9)),
+                                        fc.get("spectrum_function", fc.get("function", "exp_const")),
+                                        fc.get("spectrum_p1_bounds", (-100.0, -1e-3)), fc.get("p2_max_density"))
+        extra = f"$\\Sigma$ per-bin fits\n= {res['values'].sum():.1f} $\\pm$ {np.sqrt(res['variances'].sum()):.1f}"
+        items.append(("allBins", info_all, q_all, f"{region}\n{var_label} [{vedges[0]:g}, {vedges[-1]:g}]{unit}", extra))
+        for tag, info, q, title, ex in items:
+            fig, ax = plt.subplots(figsize=(10, 10))
+            dens = q / w
+            pm = (edges[1:] <= cut + 1e-9) & (q > 0)
+            cmax = None
+            if info.get("params") is None:
+                ax.text(0.5, 0.5, "no QCD in this bin", transform=ax.transAxes, ha="center")
+            else:
+                p = np.asarray(info["params"]); cov = np.asarray(info["cov"])
+                used = pm & (edges[1:] <= fit_hi + 1e-9)
+                ax.errorbar(centres[used], dens[used], yerr=np.sqrt(q[used]) / w[used], fmt="o", color="k", ms=6, label="Used for fit")
+                ax.errorbar(centres[pm & ~used], dens[pm & ~used], yerr=np.sqrt(q[pm & ~used]) / w[pm & ~used], fmt="o", color="magenta",
+                            ms=6, label="Validation")
+                x = np.linspace(0.0, 1.0, 400)
+                f = _model(p, x)
+                g = np.stack([np.exp(p[1] * x), p[0] * x * np.exp(p[1] * x), np.ones_like(x)])
+                sig = np.sqrt(np.clip(np.einsum("ik,ij,jk->k", g, cov, g), 0, None))
+                ax.fill_between(x, np.clip(f - sig, 1e-3, None), f + sig, color="#90ee90", alpha=0.8, label=r"$\pm1\sigma$")
+                inr = x <= fit_hi
+                ax.plot(x[inr], f[inr], "r-", lw=2, label="Fit")
+                ax.plot(x[~inr], f[~inr], "r--", lw=2, label="Fit function")
+                cmax = float((f + sig)[x >= 0.55].max())
+                ax.text(0.97, 0.725, rf"$\chi^2$/ndf = {info['chi2']:.2f}/{info['ndf']}" + "\n"
+                        + f"p0 = {p[0]:.3g}, p1 = {p[1]:.2f}, p2 = {p[2]:.3g}", transform=ax.transAxes, fontsize=20, ha="right", va="top")
+                ax.text(0.97, 0.52, f"yield ($\\Delta\\phi>{cut}$)\n= {info['yield']:.1f} $\\pm$ {info['error']:.1f}",
+                        transform=ax.transAxes, fontsize=22, ha="right", va="top")
+                if ex:
+                    ax.text(0.97, 0.40, ex, transform=ax.transAxes, fontsize=22, ha="right", va="top")
+            ax.axvline(cut, color="b", ls=":", lw=1.5)
+            ax.text(cut - 0.015, 0.80, f"QCD CR\n($\\Delta\\phi<{cut}$)", transform=ax.transAxes, ha="right", va="center", color="b", fontsize=22)
+            ax.text(cut + 0.015, 0.80, f"Analysis\n($\\Delta\\phi>{cut}$)", transform=ax.transAxes, ha="left", va="center", color="b", fontsize=22)
+            ax.set_yscale("log")
+            pos = dens[pm]
+            ymin = max(0.3 * (pos.min() if pos.size else 1.0), 1e-2)
+            ymax = 20 * (pos.max() if pos.size else 10.0) if cmax is None else max(ymin * (max(cmax, 10 * ymin) / ymin) ** (1 / 0.32), 30 * (pos.max() if pos.size else 10.0))
+            ax.set_ylim(ymin, ymax); ax.set_xlim(0, 1.0)
+            ax.set_xlabel(r"min($\Delta\phi$(jet, $\vec{p}_T^{miss}$))")
+            ax.set_ylabel("QCD events / unit $\\Delta\\phi$")
+            ax.text(0.04, 0.96, title, transform=ax.transAxes, fontsize=22, fontweight="bold", va="top")
+            hep.cms.label(llabel="Work in progress", data=True, lumi=lumi, com=13.6, loc=0, ax=ax)
+            ax.legend(loc="upper right", fontsize=16, frameon=False, bbox_to_anchor=(1.0, 1.0))
             for fmt in formats:
                 path = out_dir / f"qcd_fit_{cat}_{rdir}_{res['variable']}_{tag}.{fmt}"
                 fig.savefig(path, dpi=130, bbox_inches="tight")

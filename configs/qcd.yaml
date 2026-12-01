@@ -2,13 +2,23 @@
 # Used by `darkbottomline estimate-qcd`. See darkbottomline/qcd_estimation.py.
 qcd:
   enabled: true
-  # method: "tail" = the Run2 / paper method: the tail histogram (QCD CR events above each DeltaPhi threshold) is fitted over
-  # DeltaPhi in [0, fit.fit_range], validated in [fit_range, dphi_cut], and the SR yield is the fit at DeltaPhi = dphi_cut.
-  # "spectrum" = fit of the DeltaPhi spectrum itself, summed above the cut (previous version).
+  # method: "tail" (default) = tail histogram (QCD CR events above each DeltaPhi value) fitted with a ROOT fit over
+  # DeltaPhi in [0, 0.5/0.4/0.3] (by the tail maximum); the yield is the sum of the fitted function over the bins DeltaPhi >= 0.5
+  # (see darkbottomline/qcd_estimation.py). "tail_at_cut" = numpy fit of the same tail (fit.fit_range, fit.ranges unused), yield = fit at the
+  # cut. "spectrum" = fit of the DeltaPhi spectrum itself, summed above the cut (bin-centre values, previous version).
+  # "spectrum_cr" = binning-independent: the QCD events per DeltaPhi bin (data - MC, as "tail") are fitted as a density
+  # p0*exp(p1*x)+p2 (the expected content of a bin is the integral of the function over the bin) over [0, fit.spectrum_fit_range];
+  # the yield is the integral of the fit from dphi_cut to 3.14 (see fit.spectrum_* below).
   method: "tail"
+  # Hybrid: treat the QCD MC (process group below) as part of the MC. The CR residual data - (all MC incl. the QCD MC) is extrapolated with
+  # the method above and the QCD MC above the cut is added: QCD = extrapolation(data - MC - QCD MC) + QCD MC (dphi > cut). The relative
+  # uncertainty of the MC piece is mc_hybrid_uncertainty (quadrature with its statistical one). Needs the QCD MC filled in the 2D cache.
+  mc_hybrid: false
+  mc_hybrid_group: "QCD"
+  mc_hybrid_uncertainty: 0.5
   output_key: "QCD"          # histogram key written into the region ROOT files (= process_groups label)
   dphi_cut: 0.5              # the SR/CR DeltaPhi cut: the fit is extrapolated to DeltaPhi > dphi_cut
-  zero_fraction: 0.01        # QCD2D bins with |QCD/(QCD+MC)| <= this are zeroed (Run2)
+  zero_fraction: 0.01        # QCD2D bins with |QCD/(QCD+MC)| <= this are zeroed (spectrum/tail_at_cut: per bin; tail: whole region at once)
   norm_uncertainty: 0.20     # flat lnN on the QCD yield, mirrored by combine.yaml systematics.norm_qcd
   exclude_mc_groups: ["QCD"] # process groups NOT subtracted from data (the QCD MC itself)
   # dphi_edges: omitted -> 124 bins of 0.025 up to 3.10 plus [3.10, 3.14] (Run2 binning)
@@ -21,7 +31,17 @@ qcd:
     p0_max: 20000.0
     p2_max: 0.1
     p2_max_total: 0.5          # Run2: the all-bins fit allowed a larger floor
-    fit_range: 0.3             # tail method: the paper fits 0-0.3 and validates 0.3-0.5
+    fit_range: 0.3             # method "tail_at_cut" only (the paper fits 0-0.3 and validates 0.3-0.5); method "tail" uses tail_fit_range below
+    # method "tail": upper edge of the fit = start of the validation range (up to dphi_cut). "auto" = Run2 rule per variable bin by the
+    # tail maximum (<= 10: 0.5, < 50: 0.4, else 0.3; all-bins fit: 0.4 if the maximum < 40 else 0.325); a number (e.g. 0.3) fixes it everywhere
+    tail_fit_range: "auto"
+    # method "spectrum_cr": upper edge of the fit (events above it, up to dphi_cut, are validation points), function ("exp_const" | "exp"),
+    # bound of p2 in events per unit DeltaPhi (null: the lowest density seen in the fitted bins), bounds of p1, bound of p0 (events / unit DeltaPhi)
+    spectrum_fit_range: 0.5
+    spectrum_function: "exp_const"
+    p2_max_density: null
+    spectrum_p1_bounds: [-100.0, -0.001]
+    p0_max_density: 1.0e9
     function: "exp_const"       # "exp": pure exponential (p2 = 0)
     p1_bounds: [-100.0, -1.0]   # decaying exponential only
     ranges:
@@ -31,13 +51,13 @@ qcd:
 
   # region -> fit variable (bin edges come from plotting.yaml variable_bins, matching combine.yaml fit_variable)
   regions:
-    "1b:SR":        {variable: Recoil}
-    "1b:CR_Wmunu":  {variable: Recoil}
-    "1b:CR_Wenu":   {variable: Recoil}
-    "1b:CR_Zmumu":  {variable: Recoil}
-    "1b:CR_Zee":    {variable: Recoil}
-    "2b:SR":        {variable: costheta_star}
-    "2b:CR_Topmunu": {variable: costheta_star}
-    "2b:CR_Topenu": {variable: costheta_star}
-    "2b:CR_Zmumu":  {variable: costheta_star}
-    "2b:CR_Zee":    {variable: costheta_star}
+    "1b:SR":        {variable: Recoil, qcd_region: "1b:CR_QCDSR"}
+    "1b:CR_Wmunu":  {variable: Recoil, qcd_region: "1b:CR_QCDWmunu"}
+    "1b:CR_Wenu":   {variable: Recoil, qcd_region: "1b:CR_QCDWenu"}
+    "1b:CR_Zmumu":  {variable: Recoil, qcd_region: "1b:CR_QCDZmumu"}
+    "1b:CR_Zee":    {variable: Recoil, qcd_region: "1b:CR_QCDZee"}
+    "2b:SR":        {variable: costheta_star, qcd_region: "2b:CR_QCDSR"}
+    "2b:CR_Topmunu": {variable: costheta_star, qcd_region: "2b:CR_QCDTopmunu"}
+    "2b:CR_Topenu": {variable: costheta_star, qcd_region: "2b:CR_QCDTopenu"}
+    "2b:CR_Zmumu":  {variable: costheta_star, qcd_region: "2b:CR_QCDZmumu"}
+    "2b:CR_Zee":    {variable: costheta_star, qcd_region: "2b:CR_QCDZee"}
