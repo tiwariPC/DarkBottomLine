@@ -165,6 +165,13 @@ btagging:
    # XXTight    0.9654  42.7   0.01    0.9739  48.3   0.01    0.9815  44.6   0.01
    algorithm: "UParT"       # PNet, deepJet, deepCSV, UParT
    branch: "Jet_btagUParTAK4B"  # NanoAOD branch name
+   # Extra per-jet tagger outputs saved as Jet{1,2,3}BTag<name> in the event selection (charm/light separation):
+   # CvB separates b from c/light, CvL and UDG separate c from light.
+   # output name -> NanoAOD branch. Names must be in darkbottomline/variables.py EXTRA_DISCRIMINANTS.
+   extra_discriminants:
+      CvL: Jet_btagUParTAK4CvL
+      CvB: Jet_btagUParTAK4CvB
+      UDG: Jet_btagUParTAK4UDG
    score_loose: 0.0246       # UParT Loose WP (BTV POG Summer24)
    score: 0.1272            # UParT Medium WP (BTV POG Summer24)
    score_tight: 0.4648       # UParT Tight WP (BTV POG Summer24)
@@ -195,6 +202,21 @@ btagging:
       higgs: ["GluGlu", "WminusH", "WplusH", "ZH-", "VBFH", "TTH"]
       qcd: ["QCD"]
       signal: ["BBDM"]
+   # Extra data/MC tag-rate factor k on the fixed-WP SF of c and light jets (b jets untouched), for the UParT c/light
+   # mistag mismodelling in MC (W/Z + 1 jet: data/MC ~0.95 untagged, 1.2-1.4 b-tagged).
+   # apply_extra_sf: true  -> SF*k on tagged and untagged jets (Method 1a); up/down = k +/- unc (weight_btag_mistag)
+   #                 false -> plain BTV SFs, extra_sf below is ignored
+   # Weights are made at the event-selection stage: switching this needs the MC event selection re-run.
+   # pt_edges = lower edges of the jet-pT bins (first bin also used below it, last bin open-ended); c, light and
+   # their *_unc need one value per bin. Provisional: one k for c and light, 1.7 +/- 0.3 (W/Z + 1 jet tag-rate study
+   # 2024+2025), to be replaced by the CvL/CvB flavour fit.
+   apply_extra_sf: false
+   extra_sf:
+      pt_edges:  [20]
+      c:         [1.7]
+      c_unc:     [0.3]
+      light:     [1.7]
+      light_unc: [0.3]
 
 # Event selection (aligned with SUS-23-008)
 event_selection:

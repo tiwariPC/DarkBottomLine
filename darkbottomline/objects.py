@@ -96,6 +96,13 @@ def build_jet_collection(events: ak.Array, config: Dict[str, Any], corrections: 
         "mass": mass,
         "btagScore": events[config["btagging"]["branch"]],
     }
+    # Extra tagger outputs kept per jet (config btagging.extra_discriminants: {name: NanoAOD branch}, e.g. the UParT
+    # CvL/CvB/UDG that separate charm from light jets), zipped as btag<name> next to btagScore and written out as
+    # Jet{1,2,3}BTag<name> (variables.EXTRA_DISCRIMINANTS).
+    # A branch missing from the file is skipped (its output branches stay at the sentinel).
+    for name, branch in (config.get("btagging", {}).get("extra_discriminants") or {}).items():
+        if branch in events.fields:
+            fields[f"btag{name}"] = events[branch]
     if "Jet_hadronFlavour" in events.fields:
         fields["hadronFlavour"] = events["Jet_hadronFlavour"]
     elif "Jet_partonFlavour" in events.fields:

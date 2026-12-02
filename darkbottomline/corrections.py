@@ -993,6 +993,34 @@ class CorrectionManager:
             eff_out[mask] = eff_2d[eta_idx, pt_idx]
         return eff_out
 
+    def _btag_extra_sf(self, flavor: np.ndarray, pt: np.ndarray, systematic: str) -> Optional[np.ndarray]:
+        """Per-jet extra factor k on the fixed-WP SF of c (hadronFlavour 4) and light (0) jets, from config
+        btagging.extra_sf = {pt_edges, c, c_unc, light, light_unc}: values per jet-pT bin (pt_edges are the lower bin
+        edges; below the first edge the first bin is used, the last bin is open-ended). b-jets get 1. For the
+        systematic "up"/"down" the factor is k +/- unc, so the k uncertainty rides on the existing b-tag variations
+        (weight_btag_mistag for the c+light component). Switched by the single boolean btagging.apply_extra_sf:
+        None (no extra factor) unless it is true; true without an extra_sf block is a config error."""
+        btag = self.config.get("btagging", {})
+        if not btag.get("apply_extra_sf", False):
+            return None
+        cfg = btag.get("extra_sf")
+        if not cfg:
+            raise ValueError("btagging.apply_extra_sf is true but the config has no btagging.extra_sf block")
+        if not getattr(self, "_extra_sf_logged", False):
+            logging.info("b-tag: extra c/light tag-rate factor applied on the BTV SFs (btagging.extra_sf): %s", cfg)
+            self._extra_sf_logged = True
+        edges = np.asarray(cfg["pt_edges"], dtype=float)
+        idx = np.clip(np.searchsorted(edges, np.asarray(pt, dtype=float), side="right") - 1, 0, len(edges) - 1)
+        sign = 1.0 if systematic == "up" else (-1.0 if systematic == "down" else 0.0)
+        k = np.ones(len(pt), dtype=float)
+        for flav_mask, key in ((np.asarray(flavor) == 4, "c"), ((np.asarray(flavor) != 4) & (np.asarray(flavor) != 5), "light")):
+            vals = np.asarray(cfg.get(key, [1.0] * len(edges)), dtype=float)
+            unc = np.asarray(cfg.get(f"{key}_unc", [0.0] * len(edges)), dtype=float)
+            if len(vals) != len(edges) or len(unc) != len(edges):
+                raise ValueError(f"btagging.extra_sf.{key}/{key}_unc need one value per pt_edges entry ({len(edges)})")
+            k = np.where(flav_mask, vals[idx] + sign * unc[idx], k)
+        return k
+
     def _btag_sf_config(self) -> Dict[str, Any]:
         """Read b-tag SF settings from config.btagging (config-driven, no hardcoding).
 
@@ -1121,6 +1149,12 @@ class CorrectionManager:
                         ),
                         dtype=float,
                     )
+
+                # Extra data/MC tag-rate factors for c and light jets on top of the BTV SFs (config btagging.extra_sf,
+                # on/off with btagging.apply_extra_sf), applied before the tagged/untagged formula so both terms use SF*k.
+                extra = self._btag_extra_sf(flavor_flat, pt, systematic)
+                if extra is not None:
+                    sf = sf * extra
 
                 wp_suffix = self._EFF_MAP_WP_SUFFIX.get(wp)
                 score_key = self._WP_SCORE_KEY.get(wp)

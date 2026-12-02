@@ -21,6 +21,11 @@ from typing import Dict, Any, Optional, Tuple
 from darkbottomline.objects import SENTINEL
 from darkbottomline.corrections import jes_sources
 
+# Extra per-jet tagger outputs written as Jet{1,2,3}BTag<name> (config btagging.extra_discriminants maps each name to its
+# NanoAOD branch, e.g. CvL -> Jet_btagUParTAK4CvL). Fixed list so every output file has the same schema; a name the
+# config does not map is written as SENTINEL.
+EXTRA_DISCRIMINANTS = ("CvL", "CvB", "UDG")
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -213,8 +218,24 @@ def _multiplicity_variables(objects: Dict[str, Any]) -> Dict[str, np.ndarray]:
     return out
 
 
+def _jet_extra_discriminants(jets: Any) -> Dict[str, np.ndarray]:
+    """Jet{1,2,3}BTag<name> for every name in EXTRA_DISCRIMINANTS: the tagger output carried on the jet collection as
+    field btag<name> (objects.build_jet_collection, config btagging.extra_discriminants), SENTINEL when the field is
+    absent or the event has fewer jets. Always written, so every output file has the same schema."""
+    out: Dict[str, np.ndarray] = {}
+    fields = getattr(jets, 'fields', []) or []
+    n_ev = len(jets)
+    for name in EXTRA_DISCRIMINANTS:
+        for idx in (1, 2, 3):
+            if f'btag{name}' in fields:
+                out[f'Jet{idx}BTag{name}'] = _lead(jets[f'btag{name}'], idx - 1, default=SENTINEL)
+            else:
+                out[f'Jet{idx}BTag{name}'] = np.full(n_ev, SENTINEL, dtype=np.float32)
+    return out
+
+
 def _jet_lead_variables(objects: Dict[str, Any]) -> Dict[str, np.ndarray]:
-    """Leading 3 jet kinematics + btag scores.
+    """Leading 3 jet kinematics + btag scores (+ the extra tagger outputs, _jet_extra_discriminants).
 
     Output btag branch names are fixed (Jet{1,2,3}BTagScore) regardless of
     which algorithm (PNet/deepJet/UParT/...) produced the score, so
@@ -226,6 +247,7 @@ def _jet_lead_variables(objects: Dict[str, Any]) -> Dict[str, np.ndarray]:
     flav = jets.hadronFlavour if hasattr(jets, 'hadronFlavour') else ak.zeros_like(jets.pt)
 
     return {
+        **_jet_extra_discriminants(jets),
         'Jet1Pt':              _lead(jets.pt,  0),
         'Jet1Eta':             _lead(jets.eta, 0),
         'Jet1Phi':             _lead(jets.phi, 0),
@@ -512,6 +534,7 @@ _SCALAR_BRANCHES: Dict[str, Any] = {
     'Jet2Pt': np.float32, 'Jet2Eta': np.float32, 'Jet2Phi': np.float32,
     'Jet3Pt': np.float32, 'Jet3Eta': np.float32, 'Jet3Phi': np.float32,
     'Jet1HadronFlavour': np.int32, 'Jet2HadronFlavour': np.int32, 'Jet3HadronFlavour': np.int32,
+    **{f'Jet{_i}BTag{_n}': np.float32 for _n in EXTRA_DISCRIMINANTS for _i in (1, 2, 3)},
     'JetHT': np.float32,
     'ratioJet1PtMET': np.float32, 'ratioPtJet21': np.float32,
     'dEtaJet12': np.float32, 'dPhiJet12': np.float32, 'dRJet12': np.float32,
