@@ -1,3 +1,3 @@
 """Package version information for DarkBottomLine."""
 
-__version__ = "20261113+3bc86fb"
+__version__ = "20261211+a3cc93e"
