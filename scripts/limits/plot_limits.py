@@ -112,19 +112,28 @@ def plot_compare(a, tag, mA, to_sigma):
     mp.bands(ax, d0, mA, xs, suffix=f" ({a.label})", lw=None, med=f"{a.label}, median")
     ax.plot(xs, [d1[(mA, v)][0.5] for v in xs], "o-", color="tab:blue", ms=5, lw=1.8, label=f"{a.other_label}, median")
     mp.theory(ax, xs, mA, to_sigma)
+    with_run2 = a.run2_file is not None and mA == 600
+    if with_run2:   # Run 2 observed + expected (in r: with the Run 3 sigma_theory, so comparable), Run 2 theory in the sigma plot
+        add_run2(ax, mA, to_sigma, expected=True)
     ax.set_xlim(50 if mA == 600 else 10, max(xs))
     if mA == 600:
         ax.set_xticks([50, 100, 200, 300, 400, 500])
     ax.set_yscale("log"); mp.ylabel(ax, to_sigma); mp.headroom(ax, 600.0 if to_sigma else 60.0)
     mp.model_box(ax, mA)
     hep.cms.label("Work in Progress", data=True, lumi=round(lumi, 1), com=13.6, ax=ax, fontsize=20)
-    ax.text(0.97, 0.58, "1b + 2b" + ("" if tag == "run3" else f" ({tag})"), transform=ax.transAxes, ha="right", fontsize=16)
+    ax.text(0.97, 0.50 if with_run2 else 0.58, "1b + 2b" + ("" if tag == "run3" else f" ({tag})"), transform=ax.transAxes, ha="right",
+            fontsize=16)   # lower with the Run 2 legend entries
     ax.tick_params(axis="y", labelsize=24); rx.tick_params(axis="x", labelsize=20); rx.tick_params(axis="y", labelsize=20)
     ax.legend(loc="upper left", bbox_to_anchor=(0.36, 0.985), frameon=False, labelspacing=0.35, fontsize=13, ncol=1, handlelength=1.6)
     ratio = [d1[(mA, v)][0.5] / d0[(mA, v)][0.5] for v in xs]
     rx.plot(xs, ratio, "o-", color="tab:blue", ms=5, lw=1.8)
     rx.axhline(1, color="gray", lw=1.2, ls="--")
-    half = max(0.03, 1.15 * max(abs(r - 1.0) for r in ratio)); rx.set_ylim(1 - half, 1 + half)
+    allr = list(ratio)
+    if with_run2:   # Run 2 expected / first set
+        run2 = mp.read_run2(to_sigma); x2 = [v for v in xs if (mA, v) in run2]
+        r2 = [run2[(mA, v)][0][2] / d0[(mA, v)][0.5] for v in x2]
+        rx.plot(x2, r2, "--", color=RUN2_BLUE, lw=2.0); allr += r2
+    half = max(0.03, 1.15 * max(abs(r - 1.0) for r in allr)); rx.set_ylim(1 - half, 1 + half)
     rx.set_ylabel(f"ratio to {a.label}", fontsize=18)
     rx.set_xlabel(r"$\mathit{m}_{\mathsf{a}}$ (GeV)", usetex=True)
     save(fig, a.out, f"limits_compare_{tag}_{'xsec' if to_sigma else 'r'}", mA)
