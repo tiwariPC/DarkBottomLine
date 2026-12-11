@@ -1178,7 +1178,10 @@ def run_analyzer(args):
 
         # Total events before selection to be saved into event-selection-output metadata.
         # Rule: use --max-events when specified; otherwise use total events from input files.
+        # --max-events larger than the input: the input's own event count (the events actually read).
         total_events = args.max_events if args.max_events is not None else None
+        if total_events is not None and input_total_events is not None:
+            total_events = min(total_events, input_total_events)
         if total_events is None and args.event_selection_output:
             try:
                 total_events = 0
