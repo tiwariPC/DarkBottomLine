@@ -17,8 +17,12 @@ def cfg():
 
 @pytest.fixture(scope="module")
 def cm(cfg):
+    import copy
     from darkbottomline.corrections import CorrectionManager
-    return CorrectionManager(cfg)
+    c = copy.deepcopy(cfg)
+    # strict corrections need a sample name; a non-W/Z/tt name so neither EWK NLO nor top pT applies
+    c.setdefault("data", {})["sample_name"] = "QCD_PT-test"
+    return CorrectionManager(c)
 
 
 def test_muon_sf_is_z_based_id_times_pf_isolation(cfg, cm):

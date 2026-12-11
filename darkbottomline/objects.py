@@ -676,6 +676,9 @@ def build_objects(events: ak.Array, config: Dict[str, Any], verbose: bool = Fals
     electrons = build_electron_collection(events)
     taus = build_tau_collection(events)
     jets = build_jet_collection(events, config, corrections=corrections)
+    # Jet veto map (JME Run 3): True = reject the event; on the corrected jet pT; None when no map is configured
+    jet_veto = (corrections.get_jet_veto_mask(events, jet_pt=jets.pt)
+                if corrections is not None and hasattr(corrections, "get_jet_veto_mask") else None)
 
     # Apply masks: main collections = loose (for event selection, jet cleaning)
     selected_muons = muons[muon_mask]
@@ -823,6 +826,7 @@ def build_objects(events: ak.Array, config: Dict[str, Any], verbose: bool = Fals
     return {
         "met_pt": met_pt,
         "met_phi": met_phi,
+        "jet_veto": jet_veto,
         "recoil": recoil,
         "recoil_phi": recoil_phi,
         "recoil_JERUp": recoil_JERUp,

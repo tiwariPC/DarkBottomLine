@@ -108,10 +108,22 @@ def _build_event_cut_masks(
     else:
         met_quality_cut = ak.ones_like(events["event"], dtype=bool)
 
+    # Jet veto map (JME Run 3: reject events with a minimally selected jet in a vetoed region, data and MC), from
+    # build_objects (CorrectionManager.get_jet_veto_mask). A map configured but no decision in the objects is an error.
+    jet_veto = objects.get("jet_veto")
+    if jet_veto is not None:
+        jet_veto_cut = ~ak.values_astype(jet_veto, bool)
+    elif config.get("corrections", {}).get("jetvetomaps"):
+        raise KeyError("corrections.jetvetomaps is configured but build_objects gave no jet_veto decision "
+                       "(objects built without a CorrectionManager?)")
+    else:
+        jet_veto_cut = ak.ones_like(events["event"], dtype=bool)
+
     # Canonical order — trigger & filters first, then object cuts
     masks = {
         "OR Trigger":       trigger_cut,
         "Noise filters":    filter_cut,
+        "Jet veto map":     jet_veto_cut,
         "Recoil":           recoil_cut,
         "N_{#mu}":          muon_cut,
         "N_{e}":            electron_cut,

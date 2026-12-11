@@ -38,20 +38,21 @@ corrections:
    # jet-lepton dR cleaning (clean_jets_from_leptons in objects.py, dr_jet from
    # config.cleaning), so TightLeptonVeto's built-in lepton veto would duplicate it.
    jetid_name: "AK4PUPPI_Tight"
-   # Jet veto maps (mandatory for Run 3 analyses per JME recs). Implemented
-   # in CorrectionManager.get_jet_veto_mask but NOT yet wired into event
-   # selection (build_objects/processor.py don't call it) — see the
-   # project plan for the explicit scope decision to add the capability
-   # without activating it this pass.
+   # Jet veto maps (JME Run 3 recommendation, applied since 11.12.2026): reject an event if any jet with corrected
+   # pT > jetvetomaps_pt_min, tightLepVeto ID and (chEmEF + neEmEF) < 0.9 lies where the map (jetvetomaps_type) is != 0;
+   # data and MC, preselection step "Jet veto map" (CorrectionManager.get_jet_veto_mask).
    jetvetomaps: data/corrections/2024/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15_jetvetomaps.json.gz
    jetvetomaps_name: "Summer24Prompt24_RunBCDEFGHI_V1"
+   jetvetomaps_type: "jetvetomap"
+   jetvetomaps_pt_min: 15.0
+   jetvetomaps_jetid_name: "AK4PUPPI_TightLeptonVeto"
    # Default False: get_jet_id_mask/get_corrected_jet_pt_mass/
    # get_type1_met_shift silently fall back (log a warning, return None ->
    # caller uses raw/uncorrected values) if config/branches are missing or
    # evaluation fails. Set true to RAISE instead, so a misconfigured run
    # fails loudly rather than quietly reverting to uncorrected physics —
    # useful when you need to be certain a correction is actually applying.
-   # strict: false
+   strict: true   # since 11.12.2026: a missing/failed jet ID, JEC, Type-1 MET or jet veto input raises
 
 # YAML-driven lepton scale factors (see CorrectionManager._sf_components).
 # Components per object are multiplied; SF = 1 outside a component's pt_range.

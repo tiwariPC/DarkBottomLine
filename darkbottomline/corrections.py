@@ -1658,69 +1658,60 @@ class CorrectionManager:
             logging.warning(f"L1FastJet-only evaluation failed: {e}")
             return None
 
-    def get_jet_veto_mask(self, events: ak.Array) -> Optional[ak.Array]:
+    def get_jet_veto_mask(self, events: ak.Array, jet_pt: Optional[ak.Array] = None) -> Optional[ak.Array]:
         """
-        Per-EVENT jet-veto-map mask (True = event falls in a vetoed
-        detector region). NOTE: not yet wired into event selection —
-        this method exists, is callable, and is unit-testable, but
-        build_objects/processor.py deliberately do NOT call it this pass
-        (see project plan doc for the explicit scope decision). Mandatory
-        for Run 3 analyses per JME recommendations once activated.
-
-        Uses the manual tightLepVeto-equivalent jet-ID WP (NanoAODv15 has
-        no Jet_jetId branch) + (chEmEF + neEmEF) < 0.9 + jet pt_min as the
-        "minimal selection" gating which jets are checked against the map
-        (config.corrections.jetvetomaps / jetvetomaps_name).
+        Per-EVENT jet-veto-map decision (True = reject the event), JME Run 3 recommendation: reject an event if any
+        jet passing the minimal selection lies in a vetoed region. Minimal selection:
+          - jet pT > corrections.jetvetomaps_pt_min (15 GeV), on the corrected pT (jet_pt, as build_jet_collection
+            gives it; NanoAOD Jet_pt when not given),
+          - tightLepVeto jet ID (NanoAODv15 has no Jet_jetId: AK4PUPPI_TightLeptonVeto from the jetid file,
+            corrections.jetvetomaps_jetid_name),
+          - (chEmEF + neEmEF) < 0.9.
+        Vetoed region: map type corrections.jetvetomaps_type ("jetvetomap", the official map) != 0 at the jet
+        (eta, phi). One map per year: the same map for every era of the year and for MC.
+        Returns None only when no map is configured (corrections.jetvetomaps unset); any missing input or failed
+        evaluation raises (the veto must never be dropped silently).
         """
         if "jetvetomaps" not in self.corrections:
             return None
+        ccfg = self.config.get("corrections", {})
         required = ("Jet_pt", "Jet_eta", "Jet_phi", "Jet_chEmEF", "Jet_neEmEF",
                     "Jet_chHEF", "Jet_neHEF", "Jet_muEF", "Jet_chMultiplicity", "Jet_neMultiplicity")
-        if any(b not in events.fields for b in required):
-            return None
-        try:
-            jetid_corr = self._get_correction_by_name(
-                "jetid", "jetvetomaps_jetid_name", ("AK4PUPPI_TightLeptonVeto",)
-            )
-            pt_mask = events["Jet_pt"] > self.config.get("objects", {}).get("jets", {}).get("pt_min", 15.0)
-            em_mask = (events["Jet_chEmEF"] + events["Jet_neEmEF"]) < 0.9
-            minimal_mask = pt_mask & em_mask
-            if jetid_corr is not None:
-                id_result = self._evaluate_correction_jagged_or_flat(
-                    jetid_corr, events["Jet_pt"],
-                    events["Jet_eta"], events["Jet_chHEF"], events["Jet_neHEF"],
-                    events["Jet_chEmEF"], events["Jet_neEmEF"], events["Jet_muEF"],
-                    events["Jet_chMultiplicity"], events["Jet_neMultiplicity"],
-                    events["Jet_chMultiplicity"] + events["Jet_neMultiplicity"],
-                )
-                if id_result is not None:
-                    minimal_mask = minimal_mask & ak.values_astype(id_result, bool)
+        missing = [b for b in required if b not in events.fields]
+        if missing:
+            raise KeyError(f"jet veto map: missing branches {missing}")
+        jetid_corr = self._get_correction_by_name("jetid", "jetvetomaps_jetid_name", ("AK4PUPPI_TightLeptonVeto",))
+        if jetid_corr is None:
+            raise KeyError("jet veto map: the tightLepVeto jet ID (corrections.jetid, AK4PUPPI_TightLeptonVeto) is not loaded")
+        pt = events["Jet_pt"] if jet_pt is None else jet_pt
+        pt_min = float(ccfg.get("jetvetomaps_pt_min", 15.0))
+        em_mask = (events["Jet_chEmEF"] + events["Jet_neEmEF"]) < 0.9
+        id_result = self._evaluate_correction_jagged_or_flat(
+            jetid_corr, events["Jet_pt"],
+            events["Jet_eta"], events["Jet_chHEF"], events["Jet_neHEF"],
+            events["Jet_chEmEF"], events["Jet_neEmEF"], events["Jet_muEF"],
+            events["Jet_chMultiplicity"], events["Jet_neMultiplicity"],
+            events["Jet_chMultiplicity"] + events["Jet_neMultiplicity"],
+        )
+        if id_result is None:
+            raise RuntimeError("jet veto map: tightLepVeto jet-ID evaluation failed")
+        minimal_mask = (pt > pt_min) & em_mask & ak.values_astype(id_result, bool)
 
-            cs = self.corrections["jetvetomaps"]
-            name = self.config.get("corrections", {}).get("jetvetomaps_name")
-            if not name:
-                keys = list(cs.keys()) if hasattr(cs, "keys") else []
-                name = keys[0] if keys else None
-            if name is None:
-                return None
-            vetomap_corr = cs[name]
-
-            eta = events["Jet_eta"][minimal_mask]
-            phi = events["Jet_phi"][minimal_mask]
-            flat_eta = np.asarray(ak.ravel(eta), dtype=float)
-            flat_phi = np.asarray(ak.ravel(phi), dtype=float)
-            n_flat = len(flat_eta)
-            if n_flat == 0:
-                return ak.Array(np.zeros(len(events), dtype=bool))
-            flat_veto = np.asarray(
-                vetomap_corr.evaluate("jetvetomap", flat_eta, flat_phi), dtype=float
-            )
-            counts = np.asarray(ak.num(eta, axis=1))
-            per_jet_veto = ak.unflatten(flat_veto != 0.0, counts)
-            return ak.values_astype(ak.any(per_jet_veto, axis=1), bool)
-        except Exception as e:
-            logging.warning(f"Failed to evaluate jet veto map: {e}")
-            return None
+        cs = self.corrections["jetvetomaps"]
+        name = ccfg.get("jetvetomaps_name")
+        if not name:
+            raise KeyError("jet veto map: corrections.jetvetomaps_name is not set")
+        vetomap_corr = cs[name]
+        map_type = ccfg.get("jetvetomaps_type", "jetvetomap")
+        eta = events["Jet_eta"][minimal_mask]
+        phi = events["Jet_phi"][minimal_mask]
+        counts = np.asarray(ak.num(eta, axis=1))
+        flat_eta = np.clip(np.asarray(ak.ravel(eta), dtype=float), -5.19, 5.19)      # map range |eta| < 5.191
+        flat_phi = np.clip(np.asarray(ak.ravel(phi), dtype=float), -3.1415, 3.1415)  # phi = +-pi exactly at the edges
+        if len(flat_eta) == 0:
+            return ak.Array(np.zeros(len(events), dtype=bool))
+        flat_veto = np.asarray(vetomap_corr.evaluate(map_type, flat_eta, flat_phi), dtype=float) != 0.0
+        return ak.values_astype(ak.any(ak.unflatten(flat_veto, counts), axis=1), bool)
 
     def _per_event_product(self, jagged_sf: ak.Array) -> ak.Array:
         """
