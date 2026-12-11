@@ -38,6 +38,9 @@ corrections:
    jetJEC_algo: "AK4PFPuppi"
    jetJEC_level: "L1L2L3Res"
    jetJEC_unc: "Total"
+   # JER smearing of MC jets after the JEC (JME hybrid method: matched GenJet scaling, stochastic otherwise), also
+   # propagated to the Type-1 MET; JER up/down = scale factor +/- its uncertainty. Unset = no smearing.
+   jer_tag_mc: "Summer24Prompt26_RunBD_JRV1_MC"   # RunBD set: the 2026 data are eras A, B, D (no C)
    jetid: data/corrections/2026/Run3-26Prompt-Summer24-NanoAODv15_jetid.json.gz
    # Plain Tight (not TightLeptonVeto): this analysis already does dedicated
    # jet-lepton dR cleaning (clean_jets_from_leptons in objects.py, dr_jet from

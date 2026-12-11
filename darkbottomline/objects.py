@@ -577,7 +577,8 @@ def _met_field(events: ak.Array, *candidates):
 
 
 def _type1_met(events: ak.Array, corrections: Any = None,
-               jes_source: Optional[str] = None, jes_direction: Optional[str] = None):
+               jes_source: Optional[str] = None, jes_direction: Optional[str] = None,
+               jer_variation: str = "nom"):
     """(met_pt, met_phi): Type-1 MET recomputed from our corrected jets.
 
     The Type-1 shift must be added to the RAW MET (RawPuppiMET):
@@ -594,7 +595,8 @@ def _type1_met(events: ak.Array, corrections: Any = None,
         logging.warning("Type-1 MET: no RawPuppiMET_pt/phi branches — keeping stored PuppiMET "
                         "(the shift cannot be applied to an already Type-1 corrected MET)")
         return met_pt, met_phi
-    shift = corrections.get_type1_met_shift(events, jes_source=jes_source, jes_direction=jes_direction)
+    shift = corrections.get_type1_met_shift(events, jes_source=jes_source, jes_direction=jes_direction,
+                                            jer_variation=jer_variation)
     if shift is None:
         return met_pt, met_phi
     delta_met_x, delta_met_y = shift
@@ -771,20 +773,19 @@ def build_objects(events: ak.Array, config: Dict[str, Any], verbose: bool = Fals
     # 4 JES/JER variants (only met_px/met_py differ per shift).
     _lep_px, _lep_py = _lepton_pt_sums(selected_muons, selected_electrons)
 
-    def _shifted_recoil(pt_branch, phi_branch):
-        if pt_branch in events.fields and phi_branch in events.fields:
-            rpt, _ = _recoil_from_sums(events[pt_branch], events[phi_branch],
-                                       _lep_px, _lep_py)
-            return rpt
-        return recoil  # fall back to central if branch missing
-
-    # JER systematic: deferred (JER smearing itself isn't implemented — see
-    # CorrectionManager.get_corrected_jet_pt_mass's TODO(JER)). Stays on
-    # NanoAOD's own old-payload PuppiMET_ptJERUp/Down branches — a known,
-    # documented inconsistency with the now JEC-corrected central jets/MET,
-    # not silently fixed.
-    recoil_JERUp   = _shifted_recoil("PuppiMET_ptJERUp",   "PuppiMET_phiJERUp")
-    recoil_JERDown = _shifted_recoil("PuppiMET_ptJERDown",  "PuppiMET_phiJERDown")
+    # JER systematic (since 11.12.2026): Type-1 MET rebuilt from jets smeared with the JER scale factor +/- its
+    # uncertainty (CorrectionManager.get_jer_factors), like the JES sources below. MC with corrections.jer_tag_mc
+    # only; otherwise (data, or no JER configured) the variations equal the central recoil.
+    is_data = bool(config.get("data", {}).get("is_data", False))
+    if (not is_data and corrections is not None and hasattr(corrections, "jer_enabled")
+            and corrections.jer_enabled()):
+        _jer_recoil = {}
+        for _var in ("up", "down"):
+            _mpt, _mphi = _type1_met(events, corrections, jer_variation=_var)
+            _jer_recoil[_var], _ = _recoil_from_sums(_mpt, _mphi, _lep_px, _lep_py)
+        recoil_JERUp, recoil_JERDown = _jer_recoil["up"], _jer_recoil["down"]
+    else:
+        recoil_JERUp = recoil_JERDown = recoil
 
     # JES systematic: reduced 11-source scheme (replaces the old single
     # "Total"-uncertainty PuppiMET_ptJESUp/Down pair). Each source x

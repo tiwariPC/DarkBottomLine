@@ -1289,11 +1289,11 @@ class CorrectionManager:
     # rescaling, and get_jet_id_mask already reads them straight from
     # NanoAOD without recomputing — no interaction with the code below.
     #
-    # JER smearing is intentionally NOT implemented (TODO(JER) below) —
-    # deriving it requires GenJet dR/pt-window matching (hybrid method) or
-    # Gaussian stochastic smearing when unmatched, a separate, non-trivial
-    # procedure from the JEC chain. Central jets here are JES-corrected but
-    # unsmeared; see the project plan doc for the explicit scope decision.
+    # JER smearing (MC only, since 11.12.2026): applied AFTER the JEC chain,
+    # hybrid method (get_jer_factors): scaling with the matched GenJet
+    # (dR < 0.2, |pt - genpt| < 3 sigma pt), stochastic otherwise. The same
+    # smeared jets enter the jet collection and the Type-1 MET; JER up/down
+    # vary the scale factor by its uncertainty.
     # ------------------------------------------------------------------
 
     def _evaluate_jec_chain(
@@ -1392,6 +1392,7 @@ class CorrectionManager:
     def get_corrected_jet_pt_mass(
         self, events: ak.Array, jets: Optional[ak.Array] = None,
         jes_source: Optional[str] = None, jes_direction: Optional[str] = None,
+        jer_variation: str = "nom",
     ) -> Optional["tuple[ak.Array, ak.Array]"]:
         """
         Recover raw pt (Jet_pt * (1 - Jet_rawFactor)) and reapply the JEC
@@ -1402,8 +1403,8 @@ class CorrectionManager:
         the required branches are missing (callers fall back to raw
         Jet_pt/Jet_mass, same "no correction, old behavior" philosophy as
         get_jet_id_mask — set config.corrections.strict: true to raise
-        instead). TODO(JER): corrected_pt is JES-corrected but not
-        JER-smeared (see module-level note above).
+        instead). For MC with corrections.jer_tag_mc set, the JEC-corrected pt
+        is then JER-smeared (get_jer_factors; jer_variation nom/up/down).
 
         jes_source/jes_direction: forwarded to _evaluate_jec_chain for the
         11-source JES systematic rebuild; leave both None for central.
@@ -1449,6 +1450,9 @@ class CorrectionManager:
             )
             if corrected_flat_pt is None:
                 return self._fallback_or_raise("JEC chain evaluation returned None (see preceding warning for the specific cause)")
+            if not is_data and self.jer_enabled():
+                corrected_flat_pt = corrected_flat_pt * self.get_jer_factors(
+                    events, corrected_flat_pt, collection="Jet", variation=jer_variation)
 
             corrected_pt = ak.unflatten(ak.Array(corrected_flat_pt), counts)
             # Scale mass by the same overall pt ratio to keep mass/pt
@@ -1467,6 +1471,7 @@ class CorrectionManager:
     def get_type1_met_shift(
         self, events: ak.Array,
         jes_source: Optional[str] = None, jes_direction: Optional[str] = None,
+        jer_variation: str = "nom",
     ) -> Optional["tuple[np.ndarray, np.ndarray]"]:
         """
         Type-1 MET shift (Type1MET.pdf Sec 1.2-1.5): per-event
@@ -1480,7 +1485,8 @@ class CorrectionManager:
         skipped for those entries per the PDF's own footnote).
         Returns None if jetJEC isn't configured or MET/jet branches are
         missing (set config.corrections.strict: true to raise instead).
-        TODO(JER): p_full is JES-corrected but not JER-smeared.
+        MC with corrections.jer_tag_mc: p_full is JER-smeared with the same
+        factors as the jet collection (jer_variation nom/up/down).
         """
         if "jetJEC" not in self.corrections:
             return self._fallback_or_raise("Type-1 MET: JEC not configured/loaded (config.corrections.jetJEC)")
@@ -1522,7 +1528,7 @@ class CorrectionManager:
                     )
                 else:
                     flat_emfrac = None
-                return flat_raw_pt_musub, flat_eta, flat_phi, flat_area, flat_dphi, flat_emfrac, counts
+                return flat_raw_pt_musub, flat_eta, flat_phi, flat_area, flat_dphi, flat_emfrac, counts, flat_raw_pt, "Jet"
 
             def _corrt1_branch_inputs():
                 """Same tuple shape as above, for CorrT1METJet_* (EM fraction always None)."""
@@ -1547,7 +1553,7 @@ class CorrectionManager:
                     np.asarray(ak.ravel(events["CorrT1METJet_muonSubtrDeltaPhi"]), dtype=float)
                     if "CorrT1METJet_muonSubtrDeltaPhi" in events.fields else np.zeros(n_flat)
                 )
-                return flat_raw_pt_musub, flat_eta, flat_phi, flat_area, flat_dphi, None, counts
+                return flat_raw_pt_musub, flat_eta, flat_phi, flat_area, flat_dphi, None, counts, flat_rawpt, "CorrT1METJet"
 
             parts = [_jet_branch_inputs()]
             corrt1 = _corrt1_branch_inputs()
@@ -1562,7 +1568,8 @@ class CorrectionManager:
 
             delta_met_x = np.zeros(n_events, dtype=float)
             delta_met_y = np.zeros(n_events, dtype=float)
-            for raw_pt_musub, eta, phi, area, dphi, emfrac, counts in parts:
+            smear = (not is_data) and self.jer_enabled()
+            for raw_pt_musub, eta, phi, area, dphi, emfrac, counts, raw_pt_full, coll in parts:
                 n_flat = len(raw_pt_musub)
                 if n_flat == 0:
                     continue
@@ -1590,6 +1597,16 @@ class CorrectionManager:
                             "contribute zero to the Type-1 sum for these jets"
                         )
                     continue
+
+                if smear:
+                    # JER factor from the full (not muon-subtracted) corrected jet pt, the same factor as the jet collection
+                    p_full_jet = self._evaluate_jec_chain(
+                        raw_pt_full, eta, phi, area, flat_rho, flat_run, is_data,
+                        jes_source=jes_source, jes_direction=jes_direction,
+                    )
+                    if p_full_jet is None:
+                        raise RuntimeError("Type-1 MET: JEC chain failed for the JER factor of " + coll)
+                    p_full = p_full * self.get_jer_factors(events, p_full_jet, collection=coll, variation=jer_variation)
 
                 eligible = (p_full > 15.0) & (np.abs(eta) < 5.2)
                 if emfrac is not None:
@@ -1657,6 +1674,122 @@ class CorrectionManager:
         except Exception as e:
             logging.warning(f"L1FastJet-only evaluation failed: {e}")
             return None
+
+    # ------------------------------------------------------------------
+    # JER smearing (JME hybrid method, MC only)
+    # ------------------------------------------------------------------
+    def jer_enabled(self) -> bool:
+        """True when JER smearing is configured (corrections.jer_tag_mc, e.g. "Summer24Prompt24_JRV2_MC")."""
+        return "jetJEC" in self.corrections and bool(self.config.get("corrections", {}).get("jer_tag_mc"))
+
+    def _jer_payloads(self):
+        """(PtResolution, ScaleFactor, SFUncertainty or None) from the jetJEC file for corrections.jer_tag_mc."""
+        ccfg = self.config.get("corrections", {})
+        tag, algo = ccfg["jer_tag_mc"], ccfg.get("jetJEC_algo", "AK4PFPuppi")
+        cs = self.corrections["jetJEC"]
+        keys = {k: f"{tag}_{k}_{algo}" for k in ("PtResolution", "ScaleFactor", "SFUncertainty")}
+        for k in ("PtResolution", "ScaleFactor"):
+            if keys[k] not in cs:
+                raise KeyError(f"JER: {keys[k]} not in the jetJEC file (check corrections.jer_tag_mc)")
+        sf = cs[keys["ScaleFactor"]]
+        has_syst = "systematic" in [i.name for i in sf.inputs]
+        unc = cs[keys["SFUncertainty"]] if keys["SFUncertainty"] in cs else None
+        if not has_syst and unc is None:
+            raise KeyError(f"JER: neither a systematic input in {keys['ScaleFactor']} nor {keys['SFUncertainty']}")
+        return cs[keys["PtResolution"]], sf, unc, has_syst
+
+    @staticmethod
+    def _splitmix64(x: np.ndarray) -> np.ndarray:
+        with np.errstate(over="ignore"):
+            z = x + np.uint64(0x9E3779B97F4A7C15)
+            z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+            z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+            return z ^ (z >> np.uint64(31))
+
+    @classmethod
+    def _jer_normals(cls, events: ak.Array, counts: np.ndarray, salt: int) -> np.ndarray:
+        """One standard-normal number per jet, a fixed function of (run, luminosityBlock, event, jet index, collection):
+        identical in every call, for the nominal and every JES/JER variation, and independent of the executor/chunking."""
+        n_ev = len(counts)
+        def _col(name):
+            return (np.asarray(ak.to_numpy(events[name]), dtype=np.int64).astype(np.uint64)
+                    if name in events.fields else np.zeros(n_ev, dtype=np.uint64))
+        h = cls._splitmix64(_col("run"))
+        h = cls._splitmix64(h ^ _col("luminosityBlock"))
+        h = cls._splitmix64(h ^ _col("event"))
+        h = np.repeat(h, counts)
+        starts = np.repeat(np.cumsum(counts) - counts, counts)
+        idx = (np.arange(int(counts.sum())) - starts).astype(np.uint64)
+        h1 = cls._splitmix64(h ^ (idx + (np.uint64(salt) << np.uint64(32))))
+        h2 = cls._splitmix64(h1)
+        u1 = ((h1 >> np.uint64(11)).astype(np.float64) + 0.5) * 2.0 ** -53
+        u2 = ((h2 >> np.uint64(11)).astype(np.float64) + 0.5) * 2.0 ** -53
+        return np.sqrt(-2.0 * np.log(u1)) * np.cos(2.0 * np.pi * u2)
+
+    def _jer_gen_match(self, events: ak.Array, collection: str):
+        """(flat matched GenJet pt or -1, flat dR to it) per jet. Jet: Jet_genJetIdx; CorrT1METJet: nearest GenJet."""
+        for b in ("GenJet_pt", "GenJet_eta", "GenJet_phi"):
+            if b not in events.fields:
+                raise KeyError(f"JER: {b} missing (needed for the hybrid smearing of MC)")
+        g = ak.zip({"pt": events["GenJet_pt"], "eta": events["GenJet_eta"], "phi": events["GenJet_phi"]})
+        eta, phi = events[f"{collection}_eta"], events[f"{collection}_phi"]
+        if collection == "Jet":
+            if "Jet_genJetIdx" not in events.fields:
+                raise KeyError("JER: Jet_genJetIdx missing")
+            idx = events["Jet_genJetIdx"]
+            valid = (idx >= 0) & (idx < ak.num(g, axis=1))
+            gp = ak.pad_none(g, 1, axis=1)
+            m = gp[ak.where(valid, idx, 0)]
+            gpt = ak.where(valid, ak.fill_none(m.pt, -1.0), -1.0)
+            dphi = (phi - ak.fill_none(m.phi, 0.0) + np.pi) % (2 * np.pi) - np.pi
+            dr = ak.where(valid, np.sqrt((eta - ak.fill_none(m.eta, 0.0)) ** 2 + dphi ** 2), 99.0)
+        else:
+            j = ak.zip({"eta": eta, "phi": phi})
+            pairs = ak.cartesian([j, g], axis=1, nested=True)
+            dphi = (pairs["0"].phi - pairs["1"].phi + np.pi) % (2 * np.pi) - np.pi
+            drs = np.sqrt((pairs["0"].eta - pairs["1"].eta) ** 2 + dphi ** 2)
+            best = ak.argmin(drs, axis=2, keepdims=True)
+            dr = ak.fill_none(ak.flatten(drs[best], axis=2), 99.0)
+            gpt = ak.fill_none(ak.flatten(pairs["1"].pt[best], axis=2), -1.0)
+        return np.asarray(ak.ravel(gpt), dtype=float), np.asarray(ak.ravel(dr), dtype=float)
+
+    def get_jer_factors(self, events: ak.Array, flat_pt: np.ndarray, collection: str = "Jet",
+                        variation: str = "nom") -> np.ndarray:
+        """Per-jet JER smearing factor (JME hybrid method) for the JEC-corrected flat pt of `collection`
+        ("Jet" or "CorrT1METJet"): matched GenJet (dR < R/2 = 0.2 and |pt - genpt| < 3 sigma pt) ->
+        1 + (s - 1)(pt - genpt)/pt; otherwise 1 + N(0,1) sigma sqrt(max(s^2 - 1, 0)); floored at 0.01/pt as in CMSSW.
+        sigma = PtResolution(eta, pt, rho), s = ScaleFactor(eta, pt) (+/- SFUncertainty for up/down).
+        Every input problem raises: a configured JER must never be dropped silently."""
+        if variation not in ("nom", "up", "down"):
+            raise ValueError(f"JER variation {variation!r}")
+        res_c, sf_c, unc_c, has_syst = self._jer_payloads()
+        pt = np.asarray(flat_pt, dtype=float)
+        counts = np.asarray(ak.num(events[f"{collection}_eta"], axis=1))
+        if int(counts.sum()) != len(pt):
+            raise ValueError(f"JER: {len(pt)} pt values for {int(counts.sum())} {collection} jets")
+        if len(pt) == 0:
+            return np.ones(0)
+        eta = np.asarray(ak.ravel(events[f"{collection}_eta"]), dtype=float)
+        rho_ev = self._get_rho(events)
+        if rho_ev is None:
+            raise KeyError("JER: no rho branch (Rho_fixedGridRhoFastjetAll)")
+        rho = np.repeat(rho_ev, counts)
+        sigma = np.asarray(res_c.evaluate(eta, pt, rho), dtype=float)
+        if has_syst:
+            s = np.asarray(sf_c.evaluate(eta, pt, variation), dtype=float)
+        else:
+            s = np.asarray(sf_c.evaluate(eta, pt), dtype=float)
+            if variation != "nom":
+                d = np.asarray(unc_c.evaluate(eta, pt), dtype=float)
+                s = s + d if variation == "up" else s - d
+        genpt, dr = self._jer_gen_match(events, collection)
+        matched = (genpt > 0) & (dr < 0.2) & (np.abs(pt - genpt) < 3.0 * sigma * pt)
+        safe = np.where(pt > 0, pt, 1.0)
+        f_scale = 1.0 + (s - 1.0) * (pt - genpt) / safe
+        normals = self._jer_normals(events, counts, salt=0 if collection == "Jet" else 1)
+        f_stoch = 1.0 + normals * sigma * np.sqrt(np.maximum(s * s - 1.0, 0.0))
+        f = np.where(matched, f_scale, f_stoch)
+        return np.maximum(f, 0.01 / safe)
 
     def get_jet_veto_mask(self, events: ak.Array, jet_pt: Optional[ak.Array] = None) -> Optional[ak.Array]:
         """
