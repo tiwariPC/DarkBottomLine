@@ -204,17 +204,17 @@ btagging:
    sf_wp: "M"               # L, M, T, XT, XXT (matches score above)
    # MC-truth tagging-efficiency map (scripts/btag/btag_efficiency_slimmer.py +
    # btag_efficiency_maker.py). Needed for the full fixed-WP SF reweighting
-   # formula: SF on tagged jets, (1-SF*eff)/(1-eff) on untagged jets. This is
-   # a placeholder built from a handful of local test samples; will be
-   # replaced by a full-sample-statistics version with the same structure
-   # (hist_<b|c|light>_efficiency_<lwp|mwp|twp>, 6 signed-eta x 9-pt bins).
+   # formula: SF on tagged jets, (1-SF*eff)/(1-eff) on untagged jets. Copy of the 2024 map (2026 uses the
+   # same MC as 2024; source: run3_bbMET/btag_efficiency_slims/per_process/heavyflavor_efficiency_maps_2024.root):
+   # hist_<b|c|light>_efficiency_<lwp|mwp|twp> (inclusive) + the same with __<group> for the 7 groups below,
+   # 6 signed-eta x 9 BTV pt bins (20,30,50,70,100,140,200,300,600,1000; the 20-30 bin is empty, jets have pt > 30).
    efficiency_map: data/corrections/2026/heavyflavor_efficiency_maps_2026.root
    # Efficiency per process group (BTV: "efficiencies should be derived individually for different groups of simulated
    # events", e.g. ttbar vs multijet). Groups = sample-name prefixes; used by the slimmer to label its inputs and by
    # the corrections to pick the group's map for the sample being processed (config.data.sample_name).
    # efficiency_per_group: true uses the `__<group>` maps of the efficiency file (falls back to the inclusive map for a
    # sample without a group, or with a warning when the file has no map for its group); false = inclusive map only.
-   efficiency_per_group: false
+   efficiency_per_group: true
    efficiency_groups:
       ttbar: ["TTto", "TT_"]
       singletop: ["TWminus", "TbarWplus", "TBbarQ", "TbarBQ", "TBbarto", "TbarBto"]

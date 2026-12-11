@@ -981,9 +981,14 @@ class CorrectionManager:
         btag_cfg = self.config.get("btagging", {})
         if not btag_cfg.get("efficiency_per_group", False):
             return maps
-        group = self.btag_efficiency_group(self.config.get("data", {}).get("sample_name"),
-                                           btag_cfg.get("efficiency_groups"))
+        sample_name = self.config.get("data", {}).get("sample_name")
+        group = self.btag_efficiency_group(sample_name, btag_cfg.get("efficiency_groups"))
         if group is None:
+            # A missing sample name (e.g. an input named <uuid>.root) would otherwise fall back to the inclusive map silently
+            if not sample_name and not getattr(self, "_btag_eff_warned_no_sample", False):
+                self._btag_eff_warned_no_sample = True
+                logging.warning("btagging.efficiency_per_group is on but the sample name is unknown (config.data.sample_name; "
+                                "pass --sample-name for inputs named <uuid>.root): using the inclusive efficiency map")
             return maps
         if group in self._btag_efficiency_group_maps:
             return self._btag_efficiency_group_maps[group]

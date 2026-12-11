@@ -127,6 +127,13 @@ def test_lookup_falls_back_with_warning_for_missing_group(tmp_path, caplog):
     assert any("no 'ttbar' group" in r.message for r in caplog.records)
 
 
+def test_lookup_warns_when_sample_name_unknown(tmp_path, caplog):
+    cm = _cm(tmp_path, True, None)
+    with caplog.at_level(logging.WARNING):
+        assert _eff(cm) == pytest.approx(110.0 / 400.0)                                # inclusive map
+    assert any("sample name is unknown" in r.message for r in caplog.records)
+
+
 def test_old_maps_without_groups_still_load(tmp_path):
     cm = _cm(tmp_path, True, "TTtoLNu2Q_x", groups_in_file=())
     assert _eff(cm) == pytest.approx(110.0 / 400.0)
