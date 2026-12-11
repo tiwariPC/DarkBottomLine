@@ -15,7 +15,7 @@ def cm():
 
 def _sf(cm, coll, pt, eta, key="central"):
     return float(ak.to_list(cm.get_electron_sf_nominal_up_down(
-        ak.zip({"pt": ak.Array([[pt]]), "eta": ak.Array([[eta]])}), collection=coll)[key])[0][0])
+        ak.zip({"pt": ak.Array([[pt]]), "eta": ak.Array([[eta]]), "sceta": ak.Array([[eta]])}), collection=coll)[key])[0][0])
 
 
 def test_z_candidate_sublead_carries_is_tight():
@@ -33,15 +33,18 @@ def test_tight_z_sublead_gets_only_the_loose_sf(cm):
     lead, sub = (80.0, 0.4), (45.0, -1.1)
     sf_t_lead, sf_t_sub = _sf(cm, "tight_electrons", *lead), _sf(cm, "tight_electrons", *sub)
     sf_z_sub = _sf(cm, "z_sublead_electrons", *sub)
-    both_tight = ak.zip({"pt": ak.Array([[lead[0], sub[0]]]), "eta": ak.Array([[lead[1], sub[1]]])})
-    lead_only = ak.zip({"pt": ak.Array([[lead[0]]]), "eta": ak.Array([[lead[1]]])})
+    both_tight = ak.zip({"pt": ak.Array([[lead[0], sub[0]]]), "eta": ak.Array([[lead[1], sub[1]]]),
+                         "sceta": ak.Array([[lead[1], sub[1]]])})
+    lead_only = ak.zip({"pt": ak.Array([[lead[0]]]), "eta": ak.Array([[lead[1]]]), "sceta": ak.Array([[lead[1]]])})
     for tight, is_t in ((both_tight, True), (lead_only, False)):
         objs = {"tight_electrons": tight, "z_sublead_electrons": ak.zip(
-            {"pt": ak.Array([[sub[0]]]), "eta": ak.Array([[sub[1]]]), "is_tight": ak.Array([[is_t]])})}
+            {"pt": ak.Array([[sub[0]]]), "eta": ak.Array([[sub[1]]]), "sceta": ak.Array([[sub[1]]]),
+             "is_tight": ak.Array([[is_t]])})}
         w = cm.lepton_id_event_weights(objs, "electron", 1)
         assert float(w[0][0]) == pytest.approx(sf_t_lead * sf_z_sub, rel=1e-9)
     # Without is_tight (event selections before 09.12.2026): the tight sub-leading electron got both SFs
     objs = {"tight_electrons": both_tight,
-            "z_sublead_electrons": ak.zip({"pt": ak.Array([[sub[0]]]), "eta": ak.Array([[sub[1]]])})}
+            "z_sublead_electrons": ak.zip({"pt": ak.Array([[sub[0]]]), "eta": ak.Array([[sub[1]]]),
+                                           "sceta": ak.Array([[sub[1]]])})}
     w = cm.lepton_id_event_weights(objs, "electron", 1)
     assert float(w[0][0]) == pytest.approx(sf_t_lead * sf_t_sub * sf_z_sub, rel=1e-9)

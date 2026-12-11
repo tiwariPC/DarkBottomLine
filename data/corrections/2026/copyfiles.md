@@ -19,6 +19,7 @@ and renamed to `Run3-26Prompt-Summer24-NanoAODv15_<name>.json.gz`. The MC is the
 
 ## MUO
 
+- No 2026 muon SFs yet: configs/2026.yaml uses the 2025 `muon_Z.json.gz` (see 2025/copyfiles.md).
 - Not yet available (the area exists but is empty)
 
 ## JME

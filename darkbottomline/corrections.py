@@ -780,6 +780,8 @@ class CorrectionManager:
         flat_pt = np.asarray(ak.ravel(pt_j), dtype=float)
         flat_eta = np.asarray(ak.ravel(objects_.eta), dtype=float)
         flat_abseta = np.abs(flat_eta)
+        # $sceta: supercluster eta (electrons, objects.electron_sceta); only the collections that carry it
+        flat_sceta = np.asarray(ak.ravel(objects_.sceta), dtype=float) if "sceta" in ak.fields(objects_) else None
         out = {k: np.ones(len(flat_pt), dtype=float) for k in ("central", "up", "down")}
         if len(flat_pt) > 0:
             for comp in components:
@@ -789,6 +791,10 @@ class CorrectionManager:
                 if not np.any(mask):
                     continue
                 subst = {"$pt": flat_pt[mask], "$eta": flat_eta[mask], "$abseta": flat_abseta[mask]}
+                if "$sceta" in comp["inputs"]:
+                    if flat_sceta is None:
+                        raise KeyError(f"lepton_sf.{sf_kind}.{collection}: $sceta needs a 'sceta' field on the collection")
+                    subst["$sceta"] = flat_sceta[mask]
                 for key in ("central", "up", "down"):
                     syst_str = comp["syst"][key]
                     args = [
@@ -1942,6 +1948,12 @@ class CorrectionManager:
             met_hlt_var = self.get_metHLT_sf_nominal_up_down(recoil)
             met_trig_paths = self.config.get("triggers", {}).get("MET", [])
             fired_met_trigger = np.asarray(ak.to_numpy(pass_triggers(events, met_trig_paths)), dtype=bool)
+            # Only events that can enter a MET-trigger region: those all veto electrons (SR, mu CRs), while every
+            # EGamma-trigger region has a tight electron. Gating on the trigger bit alone applied the MET-HLT SF to
+            # e CR events that also fired the MET trigger (~50 % of W(enu), -0.5 to -2 % yield; before 11.12.2026).
+            _te = objects.get("tight_electrons")
+            if _te is not None:
+                fired_met_trigger &= np.asarray(ak.to_numpy(ak.num(_te, axis=1)), dtype=int) == 0
             w_met_hlt = ak.where(fired_met_trigger, met_hlt_var["central"], ones)
             w_met_hlt_up = ak.where(fired_met_trigger, met_hlt_var["up"], ones)
             w_met_hlt_down = ak.where(fired_met_trigger, met_hlt_var["down"], ones)

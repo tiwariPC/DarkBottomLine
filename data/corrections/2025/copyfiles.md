@@ -20,6 +20,9 @@ and renamed to `Run3-25Prompt-Summer24-NanoAODv15_<name>.json.gz`. The MC is the
 
 ## MUO
 
+- `muon_Z.json.gz` from `/cvmfs/cms-griddata.cern.ch/cat/metadata/MUO/Run3-25Prompt-Summer24-NanoAODv15/2026-10-27` (= latest; copied
+  2026-12-11): the muon ID and isolation SFs since 2026-12-11 (TightID x TightPFIso_DEN_TightID, LooseID x LoosePFIso_DEN_LooseID), also
+  used for 2026. muon_HighPt / muon_JPsi below are no longer used.
 - `/cvmfs/cms-griddata.cern.ch/cat/metadata/MUO/Run3-25Prompt-Summer24-NanoAODv15/2026-10-27`
   - `muon_HighPt.json.gz`, `muon_JPsi.json.gz` (low-pT SFs were added in this snapshot)
   - `NUM_TightPFIso_DEN_TightID` is not in `muon_HighPt`; it has e.g. `NUM_TightID_DEN_GlobalMuonProbes`

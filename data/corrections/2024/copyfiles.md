@@ -13,6 +13,11 @@
 
 ## MUO
 
+- `muon_Z.json.gz` from `/cvmfs/cms-griddata.cern.ch/cat/metadata/MUO/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15/2026-06-18`
+  (= latest; copied 2026-12-11). The muon ID and isolation SFs of this analysis since 2026-12-11 (tight: NUM_TightID_DEN_TrackerMuons x
+  NUM_TightPFIso_DEN_TightID; loose Z leg: NUM_LooseID_DEN_TrackerMuons x NUM_LoosePFIso_DEN_LooseID; signed eta, pT 10-inf). Before,
+  the J/psi file (its last bin, 10-inf GeV) was used below 50 GeV with no isolation SF, and the high-pT file (tracker isolation)
+  above: up to 3-4 % off. muon_HighPt / muon_JPsi below are no longer used.
 -  `/cvmfs/cms-griddata.cern.ch/cat/metadata/MUO/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15/2026-06-18`
    (bumped from 2025-11-27: muon_HighPt.json.gz and muon_JPsi.json.gz both
    changed content between these snapshots — NUM_TightID_DEN_GlobalMuonProbes

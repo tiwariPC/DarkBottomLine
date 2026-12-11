@@ -22,8 +22,7 @@ corrections:
    topPt: data/corrections/top_pt.yaml   # top pT reweighting of ttbar (TOP-23-008 Sec. 5.7, see the file header)
    pileup_name: "Collisions25_goldenJSON"
    btagSF: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_btagging.json.gz
-   muonSF_highPT: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_muon_HighPt.json.gz
-   muonSF_lowPT: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_muon_JPsi.json.gz
+   muonSF_Z: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_muon_Z.json.gz   # ID x PF-isolation SFs, 15-200 GeV T&P on Z (copyfiles.md)
    electronSF: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_electron.json.gz
    # electronHLT: not available for 2025 (no Electron-HLT-SF in the EGM 2025 area) -> lepton_sf.electron_hlt is empty (SF = 1)
    metHlt: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_metHlt.json.gz   # MET-HLT-SF measured on 2025 Muon data (scripts/met_trigger/met_trigger_efficiency.py); skims miss 117 timed-out files
@@ -57,46 +56,48 @@ corrections:
 # YAML-driven lepton scale factors (see CorrectionManager._sf_components).
 # Components per object are multiplied; SF = 1 outside a component's pt_range.
 # "$pt"/"$eta"/"$abseta"/"$syst" in `inputs` are substituted; other entries are literals.
-# Muon: JPsi (low pT) below 50 GeV, HighPt file from 50 GeV (its first pt bin).
+# Muon: Z-based ID x PF-isolation SFs (muon_Z.json).
 lepton_sf:
   muon:
+    # Z-based SFs (muon_Z.json; signed eta). tight = tightId AND pfIsoId >= tight; loose (Z sub-leading leg) = looseId AND
+    # pfIsoId >= loose (objects.select_muons). Before 11.12.2026: the J/psi last bin (10-inf GeV) below 50 GeV without an
+    # isolation SF, the high-pT file with tracker isolation above (up to 3-4 % off).
     tight_muons:
-      - {file: muonSF_lowPT,  name: NUM_TightID_DEN_TrackerMuons, pt_range: [0, 50],
-         inputs: ["$abseta", "$pt", "$syst"], syst: {central: nominal, up: systup, down: systdown}}
-      - {file: muonSF_highPT, name: NUM_TightID_DEN_GlobalMuonProbes, pt_range: [50, .inf],
-         inputs: ["$abseta", "$pt", "$syst"], syst: {central: nominal, up: systup, down: systdown}}
-      - {file: muonSF_highPT, name: NUM_probe_TightRelTkIso_DEN_MediumIDProbes, pt_range: [50, .inf],
-         inputs: ["$abseta", "$pt", "$syst"], syst: {central: nominal, up: systup, down: systdown}}
+      - {file: muonSF_Z, name: NUM_TightID_DEN_TrackerMuons,
+         inputs: ["$eta", "$pt", "$syst"], syst: {central: nominal, up: systup, down: systdown}}
+      - {file: muonSF_Z, name: NUM_TightPFIso_DEN_TightID,
+         inputs: ["$eta", "$pt", "$syst"], syst: {central: nominal, up: systup, down: systdown}}
     z_sublead_muons:   # loose-only leg of the Z candidate
-      - {file: muonSF_lowPT,  name: NUM_LooseID_DEN_TrackerMuons, pt_range: [0, 50],
-         inputs: ["$abseta", "$pt", "$syst"], syst: {central: nominal, up: systup, down: systdown}}
-      - {file: muonSF_highPT, name: NUM_MediumID_DEN_GlobalMuonProbes, pt_range: [50, .inf],
-         inputs: ["$abseta", "$pt", "$syst"], syst: {central: nominal, up: systup, down: systdown}}
+      - {file: muonSF_Z, name: NUM_LooseID_DEN_TrackerMuons,
+         inputs: ["$eta", "$pt", "$syst"], syst: {central: nominal, up: systup, down: systdown}}
+      - {file: muonSF_Z, name: NUM_LoosePFIso_DEN_LooseID,
+         inputs: ["$eta", "$pt", "$syst"], syst: {central: nominal, up: systup, down: systdown}}
   electron_id:
+    # electron SFs are binned in supercluster eta: $sceta = Electron_eta + Electron_deltaEtaSC (since 11.12.2026)
     # ID = cutBased AND mvaIso (objects.py): cut-based SF x mvaIso SF (approximates the SF of the AND) x reco SF (09.12.2026;
     # before only the cut-based SF: Z(ee) data/MC 0.90 / 0.85 in 2024 / 2025, see 9bb5f1c-08122026_default/studies/zee_deficit).
     # The up/down of every component go into weight_electronUP/DOWN (CMS_eff_e_id_13p6TeV), moved together.
     # RecoBelow20 (10-20 GeV, sub-leading Z leg) is preliminary in the EGM 2026-12-04 snapshot (to be replaced by J/psi fits).
     tight_electrons:
       - {file: electronSF, name: Electron-ID-SF,
-         inputs: ["2025Prompt", "$syst", "Tight", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2025Prompt", "$syst", "Tight", "$sceta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
       - {file: electronSF, name: Electron-ID-SF,
-         inputs: ["2025Prompt", "$syst", "wp80iso", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2025Prompt", "$syst", "wp80iso", "$sceta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
       - {file: electronSF, name: Electron-ID-SF, pt_range: [20, 75],
-         inputs: ["2025Prompt", "$syst", "Reco20to75", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2025Prompt", "$syst", "Reco20to75", "$sceta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
       - {file: electronSF, name: Electron-ID-SF, pt_range: [75, .inf],
-         inputs: ["2025Prompt", "$syst", "RecoAbove75", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2025Prompt", "$syst", "RecoAbove75", "$sceta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
     z_sublead_electrons:
       - {file: electronSF, name: Electron-ID-SF,
-         inputs: ["2025Prompt", "$syst", "Loose", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2025Prompt", "$syst", "Loose", "$sceta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
       - {file: electronSF, name: Electron-ID-SF,
-         inputs: ["2025Prompt", "$syst", "wp90iso", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2025Prompt", "$syst", "wp90iso", "$sceta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
       - {file: electronSF, name: Electron-ID-SF, pt_range: [10, 20],
-         inputs: ["2025Prompt", "$syst", "RecoBelow20", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2025Prompt", "$syst", "RecoBelow20", "$sceta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
       - {file: electronSF, name: Electron-ID-SF, pt_range: [20, 75],
-         inputs: ["2025Prompt", "$syst", "Reco20to75", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2025Prompt", "$syst", "Reco20to75", "$sceta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
       - {file: electronSF, name: Electron-ID-SF, pt_range: [75, .inf],
-         inputs: ["2025Prompt", "$syst", "RecoAbove75", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2025Prompt", "$syst", "RecoAbove75", "$sceta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
   electron_hlt:
     tight_electrons: []   # no 2025 Electron-HLT-SF yet: explicit SF = 1 (a missing section would raise and zero all weights)
 

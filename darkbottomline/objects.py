@@ -37,12 +37,29 @@ def build_muon_collection(events: ak.Array) -> ak.Array:
     return ak.zip(fields)
 
 
+_SCETA_WARNED = False
+
+
+def electron_sceta(events: ak.Array) -> ak.Array:
+    """Supercluster eta of the electrons, Electron_eta + Electron_deltaEtaSC: the variable of the EGM scale factors and of
+    the ECAL barrel-endcap gap. Without Electron_deltaEtaSC (old or synthetic inputs) the track eta, with a warning."""
+    global _SCETA_WARNED
+    if "Electron_deltaEtaSC" in events.fields:
+        return events["Electron_eta"] + events["Electron_deltaEtaSC"]
+    if not _SCETA_WARNED:
+        _SCETA_WARNED = True
+        logging.warning("Electron_deltaEtaSC not in the events: electron supercluster eta = track eta")
+    return events["Electron_eta"]
+
+
 def build_electron_collection(events: ak.Array) -> ak.Array:
     """Zip the electron collection: cutBased ID + mvaIso WP80/WP90 isolation
-    (both required NanoAOD branches — loud KeyError if absent). charge/mass when present."""
+    (both required NanoAOD branches — loud KeyError if absent). charge/mass when present.
+    sceta = supercluster eta (electron_sceta), the eta of the EGM scale factors ($sceta in lepton_sf)."""
     fields = {
         "pt": events["Electron_pt"],
         "eta": events["Electron_eta"],
+        "sceta": electron_sceta(events),
         "phi": events["Electron_phi"],
         "cutBased": events["Electron_cutBased"],
         "mvaIso_WP80": events["Electron_mvaIso_WP80"],
@@ -189,7 +206,8 @@ def select_electrons(events: ak.Array, config: Dict[str, Any], wp: str = "loose"
         Boolean mask for selected electrons
     """
     # Mask reads flat branches directly (like select_jets) — no zip needed here.
-    ele_eta = events["Electron_eta"]
+    # Acceptance and the barrel-endcap gap in supercluster eta (EGM; track eta before 11.12.2026).
+    ele_eta = electron_sceta(events)
 
     # Basic kinematic cuts: preselection uses pt_min_loose (default 10), region uses pt_min
     pt_min = config["pt_min_loose"] if wp == "loose" else config["pt_min"]
@@ -443,6 +461,8 @@ def build_z_candidates(
         sub_pt    = ak.fill_none(sublead.pt,  0.0)
         sub_phi   = ak.fill_none(sublead.phi, 0.0)
         sub_eta   = ak.fill_none(sublead.eta, 0.0)
+        has_sceta = "sceta" in ak.fields(loose_lep)
+        sub_sceta = ak.fill_none(sublead.sceta, 0.0) if has_sceta else None
         sub_tight = ak.fill_none(sublead.is_tight, False)
         z_px = lead_pt * np.cos(lead_phi) + sub_pt * np.cos(sub_phi)
         z_py = lead_pt * np.sin(lead_phi) + sub_pt * np.sin(sub_phi)
@@ -450,11 +470,14 @@ def build_z_candidates(
         # Jagged (0-or-1-per-event) sublead-lepton pt/eta, kept only for valid Z
         # candidates, so its ID scale factor can be folded into the event weight
         # (the sublead lepton is loose-only and otherwise never receives an SF).
-        sublead_for_sf = ak.zip({
+        sub_fields = {
             "pt": ak.singletons(ak.mask(sub_pt, valid)),
             "eta": ak.singletons(ak.mask(sub_eta, valid)),
             "is_tight": ak.singletons(ak.mask(sub_tight, valid)),
-        })
+        }
+        if has_sceta:   # electrons: supercluster eta for the EGM scale factors
+            sub_fields["sceta"] = ak.singletons(ak.mask(sub_sceta, valid))
+        sublead_for_sf = ak.zip(sub_fields)
         return n_z, mll, z_pt, sublead_for_sf
 
     _no_sublead = ak.zip({
