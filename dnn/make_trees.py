@@ -159,6 +159,12 @@ def convert_files(
                 arrays = tree.arrays(entry_stop=n_entries, library="np")
 
             n = n_entries
+            # Drop events kept only because a JES/JER-shifted recoil passes the recoil cut (pass_recoil_nominal == 0):
+            # the trees hold the nominal preselection.
+            if "pass_recoil_nominal" in arrays:
+                _nom = np.asarray(arrays["pass_recoil_nominal"]) == 1
+                arrays = {k: (np.asarray(v)[_nom] if len(v) == n else v) for k, v in arrays.items()}
+                n = int(_nom.sum())
 
             # Weight: use full_event_weight if present, else ones
             if weight_branch in arrays:

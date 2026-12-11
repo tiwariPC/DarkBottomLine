@@ -1435,6 +1435,9 @@ def run_analyzer(args):
                     presel_mask = _ak.ones_like(events["event"], dtype=bool)
                     for m in cut_masks.values():
                         presel_mask = presel_mask & _ak.fill_none(m, False, axis=0)
+                    # nominal recoil only (MC preselection also keeps shifted-recoil-only events)
+                    if objects_all.get("pass_recoil_nominal") is not None:
+                        presel_mask = presel_mask & objects_all["pass_recoil_nominal"]
 
                     # Apply preselection to events, objects, and labels
                     selected_events = events[presel_mask]
@@ -1695,6 +1698,12 @@ def _load_one_eventsel_file(task: tuple):
             else:
                 sampling_rng = np.random.default_rng((seed, file_index, 0))
                 keep = sampling_rng.random(n_total) < event_fraction
+            # Events kept only because a JES/JER-shifted recoil passes the recoil cut (pass_recoil_nominal == 0)
+            # are not part of the nominal selection: never trained on.
+            if "pass_recoil_nominal" in tree.keys():
+                _nom = read_branch_as_array(tree, "pass_recoil_nominal", max_events=None) == 1
+                if not _nom.all():
+                    keep = _nom if keep is None else (keep & _nom)
 
             df, src, _ = build_feature_frame_from_tree(
                 tree, feat_list,

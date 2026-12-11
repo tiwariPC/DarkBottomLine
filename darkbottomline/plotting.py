@@ -392,6 +392,80 @@ def _make_bins(
     return np.linspace(data_min, data_max, n_bins_default + 1)
 
 
+# ---- events kept only for the shifted-recoil (JES/JER) templates ----------------------------------------------------
+# MC event selections since 11.12.2026 keep events whose nominal recoil fails the recoil cut but a JES/JER-shifted
+# recoil passes it, flagged pass_recoil_nominal == 0. At load time they are moved out of the nominal arrays (so every
+# nominal histogram, yield and plot sees exactly the nominal preselection) into a separate "*_shifted" bucket that only
+# the shifted-recoil templates read, with the recoil cut applied to the shifted recoil.
+def _split_recoil_nominal_arrays(arrays: Dict[str, Any], extra: Optional[np.ndarray] = None):
+    """(nominal part, shifted-only part or None) of a {name: per-event array} dict; extra = a weight array split the
+    same way (returned inside each part under "__weight__")."""
+    flag = arrays.get("pass_recoil_nominal") if isinstance(arrays, dict) else None
+    if flag is None:
+        return arrays, None
+    nom = np.asarray(flag) == 1
+    if nom.all():
+        return arrays, None
+    n = len(nom)
+    def _take(sel):
+        out = {k: (v[sel] if isinstance(v, np.ndarray) and v.ndim >= 1 and len(v) == n else v) for k, v in arrays.items()}
+        if extra is not None:
+            out["__weight__"] = np.asarray(extra)[sel]
+        return out
+    return _take(nom), _take(~nom)
+
+
+def _split_shifted_recoil_pkl(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Region PKL: move pass_recoil_nominal == 0 events of every region into data["region_histograms_shifted"]."""
+    if not isinstance(data, dict):
+        return data
+    shifted = {}
+    for region, payload in (data.get("region_histograms") or {}).items():
+        vals = payload.get("values") if isinstance(payload, dict) else None
+        if not vals or "pass_recoil_nominal" not in vals:
+            continue
+        nom, shf = _split_recoil_nominal_arrays(vals, payload.get("weight"))
+        if shf is None:
+            continue
+        payload["weight"] = nom.pop("__weight__")
+        payload["values"] = nom
+        w = shf.pop("__weight__")
+        shifted[region] = {"values": shf, "weight": w}
+    if shifted:
+        data["region_histograms_shifted"] = shifted
+    return data
+
+
+def _split_shifted_recoil_entry(entry: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Event-selection file entry {"branches": ...}: pass_recoil_nominal == 0 events go to entry["branches_shifted"]."""
+    if not entry or not isinstance(entry.get("branches"), dict):
+        return entry
+    nom, shf = _split_recoil_nominal_arrays(entry["branches"])
+    entry["branches"] = nom
+    if shf is not None:
+        entry["branches_shifted"] = shf
+    return entry
+
+
+def _region_mask_from_branches(region_obj, branches: Dict[str, Any], nominal_recoil: bool = True) -> Optional[np.ndarray]:
+    """Region mask on a flat {branch: array} dict (same conversion as the plotting entry cache)."""
+    import awkward as _akm
+    d = {}
+    for k, v in branches.items():
+        if not isinstance(v, np.ndarray) or v.ndim != 1:
+            continue
+        if v.dtype == object:
+            try:
+                d[k] = _jagged_from_object_array(v)
+            except Exception:
+                pass
+        else:
+            d[k] = v
+    if not d:
+        return None
+    return np.asarray(region_obj.apply_cuts(_akm.Array(d), objects={}, nominal_recoil=nominal_recoil), dtype=bool)
+
+
 def _clip_overflow(values: np.ndarray, bins: np.ndarray) -> np.ndarray:
     """Fold values above the histogram's last edge into the last bin (overflow),
     matching the usual "overflow bin" convention. Values BELOW the first edge
@@ -1161,6 +1235,14 @@ class PlotManager:
                 wte = int(data.get("weighted_total_events", 0) or 0)
                 merged["weighted_total_events"] += wte
                 objs = data.get("objects", {})
+                if isinstance(objs, dict) and objs.get("pass_recoil_nominal") is not None:
+                    # nominal events only (drop those kept only for the shifted-recoil templates)
+                    _keep = np.asarray(objs["pass_recoil_nominal"]).astype(bool)
+                    if not _keep.all():
+                        _idx = np.flatnonzero(_keep)
+                        objs = {k: ((v[_keep] if isinstance(v, np.ndarray) else [v[i] for i in _idx])
+                                    if isinstance(v, (list, np.ndarray)) and len(v) == len(_keep) else v)
+                                for k, v in objs.items()}
                 obj_keys = list(objs.keys()) if isinstance(objs, dict) else []
                 if isinstance(objs, dict):
                     for k, v in objs.items():
@@ -1200,12 +1282,19 @@ class PlotManager:
                     tree = f["Events"]
                     objs: Dict[str, Any] = {}
                     skip_branches = 0
+                    # nominal events only (drop those kept only for the shifted-recoil templates)
+                    _keep = (np.asarray(tree["pass_recoil_nominal"].array(library="np")) == 1
+                             if "pass_recoil_nominal" in tree.keys() else None)
+                    if _keep is not None and _keep.all():
+                        _keep = None
                     for branch in tree.keys():
                         if keys_filter is not None and not _should_load_key(str(branch), keys_filter):
                             skip_branches += 1
                             continue
                         try:
                             arr = tree[branch].array(library="np")
+                            if _keep is not None and len(arr) == len(_keep):
+                                arr = arr[_keep]
                             objs[branch] = arr.tolist() if hasattr(arr, "tolist") else list(arr)
                         except Exception:
                             skip_branches += 1
@@ -2105,7 +2194,7 @@ class PlotManager:
 
         def _load_region_pkl(path: Path) -> Dict[str, Any]:
             with open(path, "rb") as fh:
-                return pickle.load(fh)
+                return _split_shifted_recoil_pkl(pickle.load(fh))
 
         def _load_pkl_group(grp_patterns: List[str]) -> List[Dict[str, Any]]:
             entries = []
@@ -2186,14 +2275,14 @@ class PlotManager:
                         _warn_missing_genmodel_wte(p.name, gm_cols, wte_gm)
                         _stem = p.stem.replace('_EVENTSELECTION', '')
                         xsec = _find_xsec(p.stem, cross_sections) or _find_xsec(_stem, cross_sections) or _find_xsec(p.name, cross_sections)
-                        sig_file_entries.append({
+                        sig_file_entries.append(_split_shifted_recoil_entry({
                             'branches': branches,
                             'wte': wte,
                             'wte_gm': wte_gm,
                             'xsec': xsec,
                             'genmodel_cols': gm_cols,
                             'file_label': sig_label,
-                        })
+                        }))
                         if gm_cols:
                             logging.info('[Signal:%s] loaded %s: wte=%.1f, masspoints=%d',
                                        sig_label, p.name, wte, len(gm_cols))
@@ -2238,8 +2327,12 @@ class PlotManager:
             _kin_key: shifted-recoil branch; events with it <= _recoil_min drop out. The filled observable is
             that same branch (Recoil), or _obs_key when given (cos theta*: nominal values, shifted-recoil mask)."""
             _rows = []
+            _parts = []
             for _se in sig_pkl_entries:
-                _rh = _se['data'].get('region_histograms', {}).get(_region)
+                _parts.append((_se, _se['data'].get('region_histograms', {}).get(_region)))
+                if _kin_key is not None:   # + events kept only for the shifted-recoil templates
+                    _parts.append((_se, _se['data'].get('region_histograms_shifted', {}).get(_region)))
+            for _se, _rh in _parts:
                 if not _rh or len(_rh.get('weight', [])) == 0:
                     continue
                 _v = _rh.get('values', {})
@@ -2269,7 +2362,14 @@ class PlotManager:
                     _hv, _ = np.histogram(_clip_overflow(_vals[_ok], _bins), bins=_bins,
                                           weights=_wa[_m][_ok] * _sc)
                     _rows.append((_mp, _hv))
-            return _rows
+            # one row per (file, mass point): sum the nominal and the shifted-only parts of the same file
+            _summed: Dict[Any, np.ndarray] = {}
+            _order = []
+            for _mp, _hv in _rows:
+                _summed[_mp] = _hv if _mp not in _summed else _summed[_mp] + _hv
+                if _mp not in _order:
+                    _order.append(_mp)
+            return [(_mp, _summed[_mp]) for _mp in _order] if _kin_key is not None else _rows
 
         def _pretty_mp(_mp_label):
             _parts, _pairs, _i = _mp_label.split('_'), [], 0
@@ -2700,41 +2800,53 @@ class PlotManager:
                         _smask = _signal_region_mask(_region, _sfe)
                         if _smask is None:
                             continue
-                        _vraw = _sbr.get(_obs_branch or _kin_branch or _svar)
-                        if _vraw is None or not isinstance(_vraw, np.ndarray) or _vraw.dtype == object:
-                            continue
-                        _kraw = _sbr.get(_kin_branch) if _kin_branch is not None else None
-                        if _kin_branch is not None and (_kraw is None or not isinstance(_kraw, np.ndarray)
-                                                        or _kraw.dtype == object):
-                            continue
-                        _warr = _sbr.get(_weight_branch or "full_event_weight")
-                        if _warr is None:
-                            continue
-                        for _gmc in _gm_cols:
-                            _gm = _sbr.get(_gmc)
-                            if _gm is None:
+                        _parts = [(_sbr, _smask)]
+                        # shifted-recoil templates: + events kept only because a shifted recoil passes the cut
+                        if _kin_branch is not None and _sfe.get("branches_shifted") and _sig_region_manager is not None:
+                            _robj_s = _sig_region_manager.regions.get(_region)
+                            _shm = (_region_mask_from_branches(_robj_s, _sfe["branches_shifted"], nominal_recoil=False)
+                                    if _robj_s is not None else None)
+                            if _shm is not None:
+                                _parts.append((_sfe["branches_shifted"], _shm))
+                        _hsum: Dict[str, np.ndarray] = {}
+                        for _pbr, _pmask in _parts:
+                            _vraw = _pbr.get(_obs_branch or _kin_branch or _svar)
+                            if _vraw is None or not isinstance(_vraw, np.ndarray) or _vraw.dtype == object:
                                 continue
-                            _m = _smask & _gm.astype(bool)
-                            if _kin_branch is not None:
-                                _kv = np.asarray(_kraw, dtype=float)[_m]
-                                _ov = np.asarray(_vraw, dtype=float)[_m]
-                                _sel = _kv > _recoil_min_pk
-                                _ok = _apply_variable_plot_filter(_svar, _ov[_sel], return_mask=True)
-                                _sel = np.flatnonzero(_sel)[_ok]          # selected and not a sentinel value
-                                _vals = _ov[_sel]
-                            else:
-                                _vm = np.asarray(_vraw, dtype=float)[_m]
-                                _sel = _apply_variable_plot_filter(_svar, _vm, return_mask=True)
-                                _vals = _vm[_sel]
-                            if _vals.size == 0:
+                            _kraw = _pbr.get(_kin_branch) if _kin_branch is not None else None
+                            if _kin_branch is not None and (_kraw is None or not isinstance(_kraw, np.ndarray)
+                                                            or _kraw.dtype == object):
                                 continue
-                            _w = np.asarray(_warr, dtype=float)[_m][_sel]
-                            _mp = _gmc[len("GenModel_"):]
-                            _mpx = _find_xsec(_mp, cross_sections)
-                            _mpw = _mp_total_events(_swte, _sfe.get("wte_gm"), _mp)
-                            _sc = ((luminosity * _mpx * 1000.0) / _mpw
-                                   if _mpx is not None and _mpw > 0 else 1.0)
-                            _hv, _ = np.histogram(_clip_overflow(_vals, _bins), bins=_bins, weights=_w * _sc)
+                            _warr = _pbr.get(_weight_branch or "full_event_weight")
+                            if _warr is None:
+                                continue
+                            for _gmc in _gm_cols:
+                                _gm = _pbr.get(_gmc)
+                                if _gm is None:
+                                    continue
+                                _m = _pmask & _gm.astype(bool)
+                                if _kin_branch is not None:
+                                    _kv = np.asarray(_kraw, dtype=float)[_m]
+                                    _ov = np.asarray(_vraw, dtype=float)[_m]
+                                    _sel = _kv > _recoil_min_pk
+                                    _ok = _apply_variable_plot_filter(_svar, _ov[_sel], return_mask=True)
+                                    _sel = np.flatnonzero(_sel)[_ok]          # selected and not a sentinel value
+                                    _vals = _ov[_sel]
+                                else:
+                                    _vm = np.asarray(_vraw, dtype=float)[_m]
+                                    _sel = _apply_variable_plot_filter(_svar, _vm, return_mask=True)
+                                    _vals = _vm[_sel]
+                                if _vals.size == 0:
+                                    continue
+                                _w = np.asarray(_warr, dtype=float)[_m][_sel]
+                                _mp = _gmc[len("GenModel_"):]
+                                _mpx = _find_xsec(_mp, cross_sections)
+                                _mpw = _mp_total_events(_swte, _sfe.get("wte_gm"), _mp)
+                                _sc = ((luminosity * _mpx * 1000.0) / _mpw
+                                       if _mpx is not None and _mpw > 0 else 1.0)
+                                _hv, _ = np.histogram(_clip_overflow(_vals, _bins), bins=_bins, weights=_w * _sc)
+                                _hsum[_mp] = _hv if _mp not in _hsum else _hsum[_mp] + _hv
+                        for _mp, _hv in _hsum.items():
                             _rows.append((f"sig_{_mp}", _hv))
                     return _rows
 
@@ -2793,8 +2905,10 @@ class PlotManager:
                                 _rows = []
                                 for _proc, _entries in bkg_groups.items():
                                     _ghv = None
-                                    for _e in _entries:
-                                        _rh = _e["data"].get("region_histograms", {}).get(_region, {})
+                                    _kparts = [(_e, _p) for _e in _entries for _p in (
+                                        _e["data"].get("region_histograms", {}).get(_region, {}),
+                                        _e["data"].get("region_histograms_shifted", {}).get(_region, {}))]
+                                    for _e, _rh in _kparts:
                                         _vd = _rh.get("values", {})
                                         _kv, _wr = _vd.get(_kbr), _rh.get("weight")
                                         if _kv is None or _wr is None or len(_wr) != len(_kv):
@@ -3170,7 +3284,7 @@ class PlotManager:
                         "n_tight_muons", "n_tight_electrons",
                         "n_z_muons", "n_z_electrons",
                         "MET_pt", "MET_phi", "PuppiMET_pt", "PuppiMET_phi",
-                        "Recoil",
+                        "Recoil", "pass_recoil_nominal",
                         "dPhi_jetMET",
                         "mt", "MT", "w_mt", "mll", "Mll", "z_mass", "Zpt",
                     }
@@ -3252,7 +3366,8 @@ class PlotManager:
                             branches.update(_score_tree_with_dnn(tree, entry_mask=keep))
                         except Exception as _dnn_err:
                             logging.warning("DNN scoring failed for %s: %s", path.name, _dnn_err)
-                    return {"branches": branches, "wte": wte, "wte_gm": read_weighted_total_events_per_genmodel(f)}
+                    return _split_shifted_recoil_entry(
+                        {"branches": branches, "wte": wte, "wte_gm": read_weighted_total_events_per_genmodel(f)})
             except Exception as exc:
                 logging.warning("Could not load %s: %s", path.name, exc)
                 return None
@@ -3263,7 +3378,7 @@ class PlotManager:
                     d = pickle.load(fh)
                 branches = {}
                 for k, v in d.get("branches", {}).items():
-                    if variables is not None and not _should_load_key(k, variables):
+                    if variables is not None and k != "pass_recoil_nominal" and not _should_load_key(k, variables):
                         continue
                     if isinstance(v, (np.ndarray, list)):
                         branches[k] = np.asarray(v)
@@ -3275,7 +3390,7 @@ class PlotManager:
                         "DNN scoring requested but %s is a PKL file (no Events tree available "
                         "for alias/derived-feature resolution) — ml_score not added", path.name
                     )
-                return {"branches": branches, "wte": wte, "wte_gm": wte_gm}
+                return _split_shifted_recoil_entry({"branches": branches, "wte": wte, "wte_gm": wte_gm})
             except Exception as exc:
                 logging.warning("Could not load %s: %s", path.name, exc)
                 return None
@@ -3679,6 +3794,7 @@ class PlotManager:
                         proc_cf[cut] = proc_cf.get(cut, 0.0) + val * scale
                 entries.append({
                     "branches": loaded["branches"],
+                    "branches_shifted": loaded.get("branches_shifted"),
                     "wte": wte,
                     "xsec": xsec,
                 })
@@ -3745,6 +3861,7 @@ class PlotManager:
                     _warn_missing_genmodel_wte(p.name, gm_cols, loaded.get("wte_gm"))
                     sig_file_entries.append({
                         "branches": loaded["branches"],
+                        "branches_shifted": loaded.get("branches_shifted"),
                         "wte": loaded["wte"],
                         "wte_gm": loaded.get("wte_gm") or {},
                         "xsec": xsec,
@@ -4180,15 +4297,14 @@ class PlotManager:
                 # objects.py/variables.py so branch names stay in sync by
                 # construction; year-suffixed sources carry the REAL year,
                 # e.g. "EC2_2024", not a literal "year" token) — replaces
-                # the old single "Total"-source Recoil_JESUp/Down pair. JER
-                # stays on NanoAOD's own PuppiMET_ptJERUp/Down-derived
-                # branches (JER smearing itself isn't implemented — known,
-                # documented gap).
+                # the old single "Total"-source Recoil_JESUp/Down pair. JER:
+                # Recoil_JERUp/Down from the Type-1 MET rebuilt with the JER
+                # scale factor at +-1 sigma (corrections.get_jer_factors).
                 _kin_systs = {
                     "JERUP":   "Recoil_JERUp",
                     "JERDOWN": "Recoil_JERDown",
                 }
-                for _src in jes_sources(self.config.get("year", "")):
+                for _src in jes_sources(year or self.config.get("year", "")):
                     _kin_systs[f"JEC{_src}UP"] = f"Recoil_JEC{_src}Up"
                     _kin_systs[f"JEC{_src}DOWN"] = f"Recoil_JEC{_src}Down"
                 for region_name in target_regions:
@@ -4223,67 +4339,69 @@ class PlotManager:
                         """Per-masspoint signal rows for one systematic variant, mirroring
                         the nominal signal block's GenModel-mask + xsec-lookup logic
                         (raw mass-point keys, UNSCALED — matches write path's sig_{mp_label}
-                        convention, no signal_scale applied to stored/written values)."""
+                        convention, no signal_scale applied to stored/written values).
+                        Shifted-recoil variants (kin_branch) also count the events kept only because a
+                        shifted recoil passes the recoil cut (entry["branches_shifted"])."""
                         rows: List = []
                         if not _is_sr_syst:
                             return rows
                         for _sfe in sig_file_entries:
-                            _sfeid = id(_sfe)
-                            _scached = _sig_syst_cache.get(_sfeid, {"skip": True})
+                            _scached = _sig_syst_cache.get(id(_sfe), {"skip": True})
                             if _scached.get("skip"):
                                 continue
-                            _smask_np = _scached["mask_np"]
-                            _sbr = _sfe["branches"]
                             _swte = _sfe["wte"]
                             _gm_cols = _sfe["genmodel_cols"]
                             if not _gm_cols:
                                 continue
-
-                            if kin_branch is not None:
-                                _svals_raw = _sbr.get(obs_branch or kin_branch)
-                            else:
-                                _svals_raw = _sbr.get(svar_local)
-                            if _svals_raw is None or not isinstance(_svals_raw, np.ndarray) or _svals_raw.dtype == object:
-                                continue
-                            _skin_raw = _sbr.get(kin_branch) if kin_branch is not None else None
-                            if kin_branch is not None and (_skin_raw is None or not isinstance(_skin_raw, np.ndarray)
-                                                           or _skin_raw.dtype == object):
-                                continue
-
-                            for _gmc in _gm_cols:
-                                _gm_arr = _sbr.get(_gmc)
-                                if _gm_arr is None:
-                                    continue
-                                _mp_mask = _smask_np & (_gm_arr.astype(bool))
+                            _sparts = [(_sfe["branches"], _scached["mask_np"])]
+                            if kin_branch is not None and _sfe.get("branches_shifted"):
+                                _shm = _region_mask_from_branches(region_obj, _sfe["branches_shifted"], nominal_recoil=False)
+                                if _shm is not None:
+                                    _sparts.append((_sfe["branches_shifted"], _shm))
+                            _shsum: Dict[str, np.ndarray] = {}
+                            for _sbr, _smask_np in _sparts:
                                 if kin_branch is not None:
-                                    _kin_vals = np.asarray(_skin_raw, dtype=float)[_mp_mask]
-                                    _obs_vals = np.asarray(_svals_raw, dtype=float)[_mp_mask]
-                                    _rmin = recoil_min_override or 0.0
-                                    _kin_sel = _kin_vals > _rmin
-                                    _kin_ok = _apply_variable_plot_filter(svar_local, _obs_vals[_kin_sel], return_mask=True)
-                                    _kin_sel = np.flatnonzero(_kin_sel)[_kin_ok]
-                                    _svals = _obs_vals[_kin_sel]
+                                    _svals_raw = _sbr.get(obs_branch or kin_branch)
                                 else:
-                                    _vals_masked = np.asarray(_svals_raw, dtype=float)[_mp_mask]
-                                    _kin_sel = _apply_variable_plot_filter(svar_local, _vals_masked, return_mask=True)
-                                    _svals = _vals_masked[_kin_sel]
-                                if _svals.size == 0:
+                                    _svals_raw = _sbr.get(svar_local)
+                                if _svals_raw is None or not isinstance(_svals_raw, np.ndarray) or _svals_raw.dtype == object:
                                     continue
-
-                                _mp_label = _gmc[len("GenModel_"):]
-                                _mp_xsec = _find_xsec(_mp_label, cross_sections)
-                                _mpw = _mp_total_events(_swte, _sfe.get('wte_gm'), _mp_label)
-                                _mp_scale = ((luminosity * _mp_xsec * 1000.0) / _mpw
-                                             if _mp_xsec is not None and _mpw > 0 else 1.0)
-
-                                _w_branch = weight_override_branch or "full_event_weight"
-                                _sw_arr = _sbr.get(_w_branch)
-                                if _sw_arr is None:
+                                _skin_raw = _sbr.get(kin_branch) if kin_branch is not None else None
+                                if kin_branch is not None and (_skin_raw is None or not isinstance(_skin_raw, np.ndarray)
+                                                               or _skin_raw.dtype == object):
                                     continue
-                                _sw = np.asarray(_sw_arr, dtype=float)[_mp_mask][_kin_sel]
-
-                                _shv, _ = np.histogram(_clip_overflow(_svals, bins_local),
-                                                       bins=bins_local, weights=_sw * _mp_scale)
+                                for _gmc in _gm_cols:
+                                    _gm_arr = _sbr.get(_gmc)
+                                    if _gm_arr is None:
+                                        continue
+                                    _mp_mask = _smask_np & (_gm_arr.astype(bool))
+                                    if kin_branch is not None:
+                                        _kin_vals = np.asarray(_skin_raw, dtype=float)[_mp_mask]
+                                        _obs_vals = np.asarray(_svals_raw, dtype=float)[_mp_mask]
+                                        _rmin = recoil_min_override or 0.0
+                                        _kin_sel = _kin_vals > _rmin
+                                        _kin_ok = _apply_variable_plot_filter(svar_local, _obs_vals[_kin_sel], return_mask=True)
+                                        _kin_sel = np.flatnonzero(_kin_sel)[_kin_ok]
+                                        _svals = _obs_vals[_kin_sel]
+                                    else:
+                                        _vals_masked = np.asarray(_svals_raw, dtype=float)[_mp_mask]
+                                        _kin_sel = _apply_variable_plot_filter(svar_local, _vals_masked, return_mask=True)
+                                        _svals = _vals_masked[_kin_sel]
+                                    if _svals.size == 0:
+                                        continue
+                                    _mp_label = _gmc[len("GenModel_"):]
+                                    _mp_xsec = _find_xsec(_mp_label, cross_sections)
+                                    _mpw = _mp_total_events(_swte, _sfe.get('wte_gm'), _mp_label)
+                                    _mp_scale = ((luminosity * _mp_xsec * 1000.0) / _mpw
+                                                 if _mp_xsec is not None and _mpw > 0 else 1.0)
+                                    _sw_arr = _sbr.get(weight_override_branch or "full_event_weight")
+                                    if _sw_arr is None:
+                                        continue
+                                    _sw = np.asarray(_sw_arr, dtype=float)[_mp_mask][_kin_sel]
+                                    _shv, _ = np.histogram(_clip_overflow(_svals, bins_local),
+                                                           bins=bins_local, weights=_sw * _mp_scale)
+                                    _shsum[_mp_label] = _shv if _mp_label not in _shsum else _shsum[_mp_label] + _shv
+                            for _mp_label, _shv in _shsum.items():
                                 rows.append((f"sig_{_mp_label}", _shv))
                         return rows
 
@@ -4364,11 +4482,17 @@ class PlotManager:
                                 any_kin = False
                                 for proc_label, entries in bkg_entries.items():
                                     group_hv = None
+                                    _kin_parts = []
                                     for e in entries:
                                         cached = _syst_cache.get(id(e), {"skip": True})
                                         if cached.get("skip"):
                                             continue
-                                        br = e["branches"]
+                                        _kin_parts.append((e, e["branches"], cached.get("mask_np")))
+                                        # + events kept only because a shifted recoil passes the recoil cut
+                                        if e.get("branches_shifted"):
+                                            _kin_parts.append((e, e["branches_shifted"], _region_mask_from_branches(
+                                                region_obj, e["branches_shifted"], nominal_recoil=False)))
+                                    for e, br, mask_np in _kin_parts:
                                         kin_v = br.get(kin_branch)
                                         obs_v = kin_v if obs_br is None else br.get(obs_br)
                                         if kin_v is None or obs_v is None:
@@ -4376,7 +4500,6 @@ class PlotManager:
                                         any_kin = True
                                         scale = ((luminosity * e["xsec"] * 1000.0) / e["wte"]
                                                  if e["xsec"] is not None and e["wte"] > 0 else 1.0)
-                                        mask_np = cached.get("mask_np")
                                         if mask_np is None:
                                             continue
                                         w_arr = br.get("full_event_weight")
@@ -4384,7 +4507,7 @@ class PlotManager:
                                         # Re-apply recoil threshold with shifted value
                                         kin_vals = np.asarray(kin_v, dtype=float)[mask_np]
                                         obs_vals = np.asarray(obs_v, dtype=float)[mask_np]
-                                        recoil_min = region_obj.config.get("event_selection", {}).get("recoil_min", 0.0) if hasattr(region_obj, 'config') else 0.0
+                                        recoil_min = float(getattr(self, "recoil_min", 0.0) or 0.0)
                                         kin_mask = kin_vals > recoil_min
                                         kin_ok = _apply_variable_plot_filter(svar, obs_vals[kin_mask], return_mask=True)
                                         kin_mask = np.flatnonzero(kin_mask)[kin_ok]   # selected and not a sentinel value
@@ -4397,8 +4520,7 @@ class PlotManager:
                                 if not any_kin or not syst_rows_k:
                                     continue
                                 total_bkg_k = sum(h for _, h in syst_rows_k)
-                                recoil_min_sig = region_obj.config.get("event_selection", {}).get("recoil_min", 0.0) \
-                                    if hasattr(region_obj, 'config') else 0.0
+                                recoil_min_sig = float(getattr(self, "recoil_min", 0.0) or 0.0)
                                 sig_rows_k = _signal_syst_rows(svar, bins_syst, kin_branch=kin_branch,
                                                                 recoil_min_override=recoil_min_sig,
                                                                 obs_branch=obs_br)

@@ -247,6 +247,15 @@ def _load_file(
             keep = None
             read_max = max_events
 
+        # Events kept only because a JES/JER-shifted recoil passes the recoil cut (pass_recoil_nominal == 0) are not
+        # part of the nominal preselection: leave them out of the training.
+        if "pass_recoil_nominal" in tree.keys():
+            n_total = int(tree.num_entries)
+            nom = np.zeros(n_total, dtype=bool)
+            _flag = read_branch_as_array(tree, "pass_recoil_nominal") == 1
+            nom[: len(_flag)] = _flag
+            keep = nom if keep is None else (keep & nom)
+
         df, _src, _used = build_feature_frame_from_tree(
             tree, features, max_events=read_max, entry_mask=keep
         )

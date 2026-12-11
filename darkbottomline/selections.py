@@ -65,7 +65,17 @@ def _build_event_cut_masks(
     # Recoil — precomputed in build_objects for all events
     recoil = objects["recoil"]
     recoil_min = selection["recoil_min"]
-    recoil_cut = recoil > recoil_min
+    # MC: an event passes if the nominal OR any JES/JER-shifted recoil is above recoil_min, so the shifted-recoil
+    # templates can gain events from just below the threshold (not only lose them). The nominal decision is kept in
+    # objects["pass_recoil_nominal"] (written as a branch); the regions require it for everything nominal
+    # (Region: nominal_recoil). Data: nominal only.
+    pass_recoil_nominal = recoil > recoil_min
+    recoil_cut = pass_recoil_nominal
+    if not config.get("data", {}).get("is_data", False):
+        for _k, _v in objects.items():
+            if _k.startswith("recoil_JE") and _v is not None:
+                recoil_cut = recoil_cut | (_v > recoil_min)
+    objects["pass_recoil_nominal"] = pass_recoil_nominal
 
     # Leading jet pt mask
     jet1_pt_min = selection.get("jet1_pt_min")
@@ -305,6 +315,15 @@ def select_events(
     return event_mask
 
 
+def _cutflow_step_masks(all_masks: Dict[str, Any], objects: Dict[str, Any]):
+    """Masks for the cutflow: the Recoil step counts the nominal recoil (MC files also keep events passing only a
+    JES/JER-shifted recoil; they are not part of any nominal count)."""
+    nominal = objects.get("pass_recoil_nominal")
+    if nominal is None or "Recoil" not in all_masks:
+        return all_masks
+    return {k: (nominal if k == "Recoil" else v) for k, v in all_masks.items()}
+
+
 def get_cutflow(
     events: ak.Array,
     objects: Dict[str, Any],
@@ -326,7 +345,7 @@ def get_cutflow(
 
     all_masks, _ = _build_event_cut_masks(events, objects, config)
     final_mask = ak.ones_like(events["event"], dtype=bool)
-    for step_name, step_mask in all_masks.items():
+    for step_name, step_mask in _cutflow_step_masks(all_masks, objects).items():
         final_mask = final_mask & step_mask
         cutflow[step_name] = int(ak.sum(final_mask))
     return cutflow
@@ -347,13 +366,20 @@ def apply_selection(
     all_masks, _ = _build_event_cut_masks(events, objects, config)
 
     cutflow: Dict[str, int] = {"Total": int(len(events))}
-    final_mask = ak.ones_like(events["event"], dtype=bool)
-    for step_name, step_mask in all_masks.items():
-        final_mask = final_mask & step_mask
-        n = int(ak.sum(final_mask))
+    nominal_mask = ak.ones_like(events["event"], dtype=bool)
+    for step_name, step_mask in _cutflow_step_masks(all_masks, objects).items():
+        nominal_mask = nominal_mask & step_mask
+        n = int(ak.sum(nominal_mask))
         cutflow[step_name] = n
         logging.info("    After %s: %d", step_name, n)
-    logging.info("    Events passing all selections: %d", int(ak.sum(final_mask)))
+    final_mask = ak.ones_like(events["event"], dtype=bool)
+    for step_mask in all_masks.values():
+        final_mask = final_mask & step_mask
+    n_extra = int(ak.sum(final_mask)) - int(ak.sum(nominal_mask))
+    logging.info("    Events passing all selections: %d", int(ak.sum(nominal_mask)))
+    if n_extra:
+        logging.info("    + %d events kept only for the JES/JER shifted-recoil templates "
+                     "(nominal recoil below the cut, pass_recoil_nominal = 0)", n_extra)
 
     selected_events = events[final_mask]
     selected_objects = {}

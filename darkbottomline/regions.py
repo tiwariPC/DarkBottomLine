@@ -123,13 +123,30 @@ class Region:
 
         return parsed
 
-    def _evaluate_cut_sequence(self, events: ak.Array, objects: Dict[str, Any]) -> tuple[ak.Array, Dict[str, int]]:
-        """Return the final mask and ordered cumulative cutflow counts for this region."""
+    @staticmethod
+    def _initial_mask(events: ak.Array, objects: Dict[str, Any], nominal_recoil: bool = True) -> ak.Array:
+        """All events; with nominal_recoil, only those with pass_recoil_nominal == 1 when the events carry that branch
+        (MC event selections since 11.12.2026 also keep events whose nominal recoil fails the recoil cut but a
+        JES/JER-shifted recoil passes it; they are not part of the preselection, so no cutflow step counts them)."""
         _ref_field = "event" if "event" in events.fields else (events.fields[0] if events.fields else None)
         if _ref_field is not None:
             mask = ak.ones_like(events[_ref_field], dtype=bool)
         else:
             mask = ak.Array(np.ones(len(events), dtype=bool))
+        _nom_flag = (events["pass_recoil_nominal"] if "pass_recoil_nominal" in events.fields
+                     else (objects or {}).get("pass_recoil_nominal"))
+        if nominal_recoil and _nom_flag is not None:
+            mask = mask & (ak.values_astype(_nom_flag, np.int8) == 1)
+        return mask
+
+    def _evaluate_cut_sequence(self, events: ak.Array, objects: Dict[str, Any],
+                               nominal_recoil: bool = True) -> tuple[ak.Array, Dict[str, int]]:
+        """Return the final mask and ordered cumulative cutflow counts for this region.
+
+        nominal_recoil: require pass_recoil_nominal == 1 when the events carry that branch (MC event selections
+        since 11.12.2026 also keep events whose nominal recoil fails the recoil cut but a JES/JER-shifted recoil
+        passes it). False only for the shifted-recoil templates, which apply the cut to the shifted recoil."""
+        mask = self._initial_mask(events, objects, nominal_recoil)
         n_initial = int(ak.sum(mask))
         logging.debug(f"Region {self.name}: initial (preselected) events: {n_initial}")
 
@@ -190,9 +207,9 @@ class Region:
         _, cutflow = self._evaluate_cut_sequence(events, objects)
         return cutflow
 
-    def apply_cuts(self, events: ak.Array, objects: Dict[str, Any]) -> ak.Array:
-        """Apply region cuts to events and return the final mask."""
-        mask, _ = self._evaluate_cut_sequence(events, objects)
+    def apply_cuts(self, events: ak.Array, objects: Dict[str, Any], nominal_recoil: bool = True) -> ak.Array:
+        """Apply region cuts to events and return the final mask (nominal_recoil: see _evaluate_cut_sequence)."""
+        mask, _ = self._evaluate_cut_sequence(events, objects, nominal_recoil=nominal_recoil)
         return mask
 
     def apply_cuts_with_yields(
@@ -205,11 +222,7 @@ class Region:
         """
         # Build cumulative mask + cutflow labels via the canonical sequence
         # We need per-step masks, so replay the sequence applying weight at each step.
-        _ref_field = "event" if "event" in events.fields else (events.fields[0] if events.fields else None)
-        if _ref_field is not None:
-            mask = ak.ones_like(events[_ref_field], dtype=bool)
-        else:
-            mask = ak.Array(np.ones(len(events), dtype=bool))
+        mask = self._initial_mask(events, objects)
 
         yields: Dict[str, float] = {}
 
@@ -606,10 +619,11 @@ class RegionManager:
     def get_all_regions(self) -> Dict[str, Region]:
         return self.regions
 
-    def apply_regions(self, events: ak.Array, objects: Dict[str, Any]) -> Dict[str, ak.Array]:
+    def apply_regions(self, events: ak.Array, objects: Dict[str, Any],
+                      nominal_recoil: bool = True) -> Dict[str, ak.Array]:
         region_masks = {}
         for region_name, region in self.regions.items():
-            mask = region.apply_cuts(events, objects)
+            mask = region.apply_cuts(events, objects, nominal_recoil=nominal_recoil)
             region_masks[region_name] = ak.fill_none(mask, False, axis=0)
         return region_masks
 

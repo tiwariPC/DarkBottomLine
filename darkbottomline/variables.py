@@ -117,6 +117,10 @@ def _recoil_variables(objects: Dict[str, Any], config: Dict[str, Any]) -> Dict[s
         'Recoil_JERUp':   _scalar(objects.get('recoil_JERUp',   central)),
         'Recoil_JERDown': _scalar(objects.get('recoil_JERDown', central)),
     }
+    # 1 = nominal recoil above event_selection.recoil_min; 0 = kept only because a JES/JER-shifted recoil is
+    # (selections._build_event_cut_masks). The regions require 1 for everything nominal.
+    if objects.get('pass_recoil_nominal') is not None:
+        out['pass_recoil_nominal'] = ak.to_numpy(ak.values_astype(objects['pass_recoil_nominal'], np.int8))
     # jes_sources() already gives the real-year-suffixed name (e.g.
     # "EC2_2024") — matches objects.py's _jes_label exactly, no further
     # munging needed.
@@ -528,7 +532,7 @@ _SCALAR_BRANCHES: Dict[str, Any] = {
     'MET_pt': np.float32, 'MET_phi': np.float32, 'MET_significance': np.float32,
     'CaloMET_pt': np.float32, 'CaloMET_phi': np.float32,
     'Recoil': np.float32, 'RecoilPhi': np.float32,
-    'Recoil_JERUp': np.float32, 'Recoil_JERDown': np.float32,
+    'Recoil_JERUp': np.float32, 'Recoil_JERDown': np.float32, 'pass_recoil_nominal': np.int8,
     # Static schema (used for empty-event placeholder files, no runtime
     # config/year available here) — covers every year this framework has a
     # configs/<year>.yaml for, so whichever year a given run actually uses,

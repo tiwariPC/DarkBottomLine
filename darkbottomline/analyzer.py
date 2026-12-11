@@ -506,7 +506,7 @@ class DarkBottomLineAnalyzer:
         # Update accumulator (histograms filled with nominal total weight; all systematics saved)
         self.accumulator["regions"] = region_results
         self.accumulator["region_histograms"] = self._fill_region_histograms(
-            events, objects, region_masks, event_weights_nominal
+            events, objects, self._shifted_recoil_masks(events, objects, region_masks), event_weights_nominal
         )
         self.accumulator["region_cutflow"] = self._calculate_region_cutflow(region_masks)
         self.accumulator["region_cutflow_histograms"] = region_cutflow_histograms
@@ -650,7 +650,8 @@ class DarkBottomLineAnalyzer:
             logging.debug("Processing region %s (%d events)...", region_name, n_passing)
             region_results[region_name] = self._process_region(events, {}, region_mask, region_name)
 
-        region_histograms = self._fill_region_histograms(events, {}, region_masks, event_weights_nominal)
+        region_histograms = self._fill_region_histograms(
+            events, {}, self._shifted_recoil_masks(events, {}, region_masks), event_weights_nominal)
         region_cutflow    = self._calculate_region_cutflow(region_masks)
 
         # Per-cut-step cutflow for each region (for cutflow waterfall plots)
@@ -838,6 +839,18 @@ class DarkBottomLineAnalyzer:
             return events["ml_score"]
         return None
 
+    def _shifted_recoil_masks(self, events: ak.Array, objects: Dict[str, Any],
+                              region_masks: Dict[str, ak.Array]) -> Dict[str, ak.Array]:
+        """Masks for the stored per-event region arrays: the nominal region masks plus, for MC event selections that
+        carry pass_recoil_nominal, the events that pass every region cut except the nominal recoil (kept for the
+        JES/JER shifted-recoil templates). They are stored with their pass_recoil_nominal value; plotting moves them
+        out of every nominal histogram/yield (_split_shifted_recoil_events). Cutflows and yields use region_masks."""
+        flag = (events["pass_recoil_nominal"] if "pass_recoil_nominal" in events.fields
+                else (objects or {}).get("pass_recoil_nominal"))
+        if flag is None or bool(ak.all(ak.values_astype(flag, np.int8) == 1)):
+            return region_masks
+        return self.region_manager.apply_regions(events, objects, nominal_recoil=False)
+
     def _fill_region_histograms(
         self,
         events: ak.Array,
@@ -925,6 +938,11 @@ class DarkBottomLineAnalyzer:
                 if arr.ndim != 1 or arr.shape[0] != n_r:
                     continue
                 region_values[field] = arr
+
+            # the nominal-recoil flag must travel with every stored event (plotting splits on it)
+            if "pass_recoil_nominal" not in region_values and (objects or {}).get("pass_recoil_nominal") is not None:
+                region_values["pass_recoil_nominal"] = np.asarray(ak.to_numpy(ak.values_astype(
+                    objects["pass_recoil_nominal"], np.int8)))[np.asarray(ak.to_numpy(region_mask), dtype=bool)]
 
             if met_quality_full is not None and "metQuality" not in region_values:
                 region_values["metQuality"] = met_quality_full[np.asarray(ak.to_numpy(region_mask), dtype=bool)]
@@ -1958,7 +1976,11 @@ if COFFEA_AVAILABLE:
                 _ew = branches.get("full_event_weight")
                 if _ew is not None and len(_ew) > 0:
                     try:
-                        _sel_val = float(np.sum(np.asarray(_ew)))
+                        _ew = np.asarray(_ew)
+                        if branches.get("pass_recoil_nominal") is not None:
+                            # events kept only for the shifted-recoil templates are not selected events
+                            _ew = _ew[np.asarray(branches["pass_recoil_nominal"]) == 1]
+                        _sel_val = float(np.sum(_ew))
                     except Exception:
                         _sel_val = float(n_selected)
                 else:

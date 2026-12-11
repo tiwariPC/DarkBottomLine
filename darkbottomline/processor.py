@@ -549,7 +549,9 @@ class DarkBottomLineProcessor:
                 serializable["total_events"] = total_events
             if max_events is not None:
                 serializable["total_event"] = max_events
-            serializable["selected_events"] = 0 if no_events else len(events)
+            serializable["selected_events"] = 0 if no_events else (
+                int(np.sum(branches["pass_recoil_nominal"] == 1)) if branches.get("pass_recoil_nominal") is not None
+                else len(events))
             if weighted_total_events is not None:
                 serializable["weighted_total_events"] = weighted_total_events
             if weighted_total_events_per_genmodel:
@@ -659,7 +661,13 @@ class DarkBottomLineProcessor:
                     os.makedirs(outdir, exist_ok=True)
 
                 _ew = event_weights.get("full_event_weight") if event_weights else None
-                selected_events = float(np.sum(_ew)) if _ew is not None and len(_ew) > 0 else float(0 if no_events else len(events))
+                _nomflag = branches.get("pass_recoil_nominal") if branches else None
+                if _ew is not None and len(_ew) > 0 and _nomflag is not None:
+                    # events kept only for the shifted-recoil templates are not selected events
+                    _ew = np.asarray(_ew)[np.asarray(_nomflag) == 1]
+                    selected_events = float(np.sum(_ew))
+                else:
+                    selected_events = float(np.sum(_ew)) if _ew is not None and len(_ew) > 0 else float(0 if no_events else len(events))
                 with uproot.recreate(output_file_root) as f:
                     if branches:
                         # Same conversion as the futures/dask writer (analyzer.py).
