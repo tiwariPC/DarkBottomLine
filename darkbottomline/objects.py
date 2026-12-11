@@ -390,10 +390,12 @@ def build_z_candidates(
         n_z_muons, n_z_electrons: 2 if valid Z candidate else 0 per event
         mll_mu, mll_el: invariant mass of the candidate pair (SENTINEL if none)
         z_pt_mu, z_pt_el: pT of the candidate dilepton system (SENTINEL if none)
-        z_sublead_muons, z_sublead_electrons: jagged (0-or-1-per-event) pt/eta
-            of the valid Z candidate's subleading (loose-only) lepton, so its
-            ID scale factor can be applied — it is otherwise never in
-            tight_muons/tight_electrons and would receive no SF at all.
+        z_sublead_muons, z_sublead_electrons: jagged (0-or-1-per-event) pt/eta/is_tight
+            of the valid Z candidate's subleading lepton, so its loose ID scale
+            factor can be applied (the Z selection requires it to be loose only).
+            is_tight marks a subleading lepton that is also tight, i.e. also in
+            tight_muons/tight_electrons: CorrectionManager.lepton_id_event_weights
+            then divides its tight SF out again.
     """
     n_ev = len(loose_muons)
     # awkward has no ak.zeros; use numpy and wrap for compatibility
@@ -441,6 +443,7 @@ def build_z_candidates(
         sub_pt    = ak.fill_none(sublead.pt,  0.0)
         sub_phi   = ak.fill_none(sublead.phi, 0.0)
         sub_eta   = ak.fill_none(sublead.eta, 0.0)
+        sub_tight = ak.fill_none(sublead.is_tight, False)
         z_px = lead_pt * np.cos(lead_phi) + sub_pt * np.cos(sub_phi)
         z_py = lead_pt * np.sin(lead_phi) + sub_pt * np.sin(sub_phi)
         z_pt = ak.where(valid, np.sqrt(z_px**2 + z_py**2), SENTINEL)
@@ -450,12 +453,14 @@ def build_z_candidates(
         sublead_for_sf = ak.zip({
             "pt": ak.singletons(ak.mask(sub_pt, valid)),
             "eta": ak.singletons(ak.mask(sub_eta, valid)),
+            "is_tight": ak.singletons(ak.mask(sub_tight, valid)),
         })
         return n_z, mll, z_pt, sublead_for_sf
 
     _no_sublead = ak.zip({
         "pt": ak.singletons(ak.mask(ak.Array(np.zeros(n_ev)), ak.Array(np.zeros(n_ev, dtype=bool)))),
         "eta": ak.singletons(ak.mask(ak.Array(np.zeros(n_ev)), ak.Array(np.zeros(n_ev, dtype=bool)))),
+        "is_tight": ak.singletons(ak.mask(ak.Array(np.zeros(n_ev, dtype=bool)), ak.Array(np.zeros(n_ev, dtype=bool)))),
     })
     z_sublead_muons = _no_sublead
     z_sublead_electrons = _no_sublead

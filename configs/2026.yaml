@@ -16,7 +16,8 @@ one_mc_for_all:
   salt: 12345
 
 # Correction file paths (user must provide actual files)
-# 2026: only the JME files (JEC, jetid, jetvetomaps) are 2026. pileup, b-tag SF, muon SF and electron ID SF are
+# 2026: the JME files (JEC, jetid, jetvetomaps), the MET-HLT SF and the electron ID SF (09.12.2026) are 2026. pileup, b-tag SF,
+# muon SF and electron reco SF are
 # PLACEHOLDERS taken from the 2025 files because the POGs have not released 2026 versions yet (see
 # data/corrections/2026/copyfiles.md). Replace them as soon as 2026 files exist.
 corrections:
@@ -27,7 +28,8 @@ corrections:
    btagSF: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_btagging.json.gz
    muonSF_highPT: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_muon_HighPt.json.gz
    muonSF_lowPT: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_muon_JPsi.json.gz
-   electronSF: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_electron.json.gz
+   electronSF: data/corrections/2026/Run3-26Prompt-Summer24-NanoAODv15_electron.json.gz   # EGM 2026-12-02: first 2026 ID SFs (Loose/Medium/Tight, wp80iso/wp90iso; no Reco, Veto, promptMVA)
+   electronRecoSF: data/corrections/2025/Run3-25Prompt-Summer24-NanoAODv15_electron.json.gz   # PLACEHOLDER: Reco SFs are not in the 2026 file yet
    # electronHLT: not available for 2026 (no Electron-HLT-SF in the EGM 2026 area) -> lepton_sf.electron_hlt is empty (SF = 1)
    metHlt: data/corrections/2026/Run3-26Prompt-Summer24-NanoAODv15_metHlt.json.gz   # MET-HLT-SF measured on 2026 Muon data (scripts/met_trigger/met_trigger_efficiency.py); skims miss 117 timed-out files
    jetJEC: data/corrections/2026/Run3-26Prompt-Summer24-NanoAODv15_jet_jerc.json.gz
@@ -76,12 +78,29 @@ lepton_sf:
       - {file: muonSF_highPT, name: NUM_MediumID_DEN_GlobalMuonProbes, pt_range: [50, .inf],
          inputs: ["$abseta", "$pt", "$syst"], syst: {central: nominal, up: systup, down: systdown}}
   electron_id:
+    # ID = cutBased AND mvaIso (objects.py): cut-based SF x mvaIso SF (approximates the SF of the AND) x reco SF, as in 2024 / 2025
+    # (see 9bb5f1c-08122026_default/studies/zee_deficit). ID SFs from the 2026 file ("2026Prompt"); the reco SFs are 2025
+    # placeholders (electronRecoSF, "2025Prompt") until EGM adds 2026 Reco SFs. All up/down go into CMS_eff_e_id_13p6TeV.
     tight_electrons:
       - {file: electronSF, name: Electron-ID-SF,
-         inputs: ["2025Prompt", "$syst", "Tight", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2026Prompt", "$syst", "Tight", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+      - {file: electronSF, name: Electron-ID-SF,
+         inputs: ["2026Prompt", "$syst", "wp80iso", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+      - {file: electronRecoSF, name: Electron-ID-SF, pt_range: [20, 75],
+         inputs: ["2025Prompt", "$syst", "Reco20to75", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+      - {file: electronRecoSF, name: Electron-ID-SF, pt_range: [75, .inf],
+         inputs: ["2025Prompt", "$syst", "RecoAbove75", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
     z_sublead_electrons:
       - {file: electronSF, name: Electron-ID-SF,
-         inputs: ["2025Prompt", "$syst", "Loose", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+         inputs: ["2026Prompt", "$syst", "Loose", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+      - {file: electronSF, name: Electron-ID-SF,
+         inputs: ["2026Prompt", "$syst", "wp90iso", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+      - {file: electronRecoSF, name: Electron-ID-SF, pt_range: [10, 20],
+         inputs: ["2025Prompt", "$syst", "RecoBelow20", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+      - {file: electronRecoSF, name: Electron-ID-SF, pt_range: [20, 75],
+         inputs: ["2025Prompt", "$syst", "Reco20to75", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
+      - {file: electronRecoSF, name: Electron-ID-SF, pt_range: [75, .inf],
+         inputs: ["2025Prompt", "$syst", "RecoAbove75", "$eta", "$pt"], syst: {central: sf, up: sfup, down: sfdown}}
   electron_hlt:
     tight_electrons: []   # no 2026 Electron-HLT-SF yet: explicit SF = 1 (a missing section would raise and zero all weights)
 

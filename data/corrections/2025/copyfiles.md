@@ -12,8 +12,10 @@ and renamed to `Run3-25Prompt-Summer24-NanoAODv15_<name>.json.gz`. The MC is the
 
 ## EGM
 
-- `/cvmfs/cms-griddata.cern.ch/cat/metadata/EGM/Run3-25Prompt-Summer24-NanoAODv15/2026-06-26`
-  - `electron.json.gz` (`Electron-ID-SF`, year key `2025Prompt`), `electronSS_EtDependent.json.gz`
+- `/cvmfs/cms-griddata.cern.ch/cat/metadata/EGM/Run3-25Prompt-Summer24-NanoAODv15/2026-12-04` (`electron.json.gz`, updated 2026-12-09)
+  - `electron.json.gz` (`Electron-ID-SF`, year key `2025Prompt`); against 2026-06-26 it adds `RecoBelow20` (preliminary, to be replaced
+    by J/psi fits) and fixes the promptMVA SFs; Tight / Loose / wp80iso / wp90iso / Reco20to75 / RecoAbove75 are identical (sf, sfup, sfdown)
+  - `electronSS_EtDependent.json.gz` from 2026-06-26 (unchanged since)
   - no electron HLT SF exists for 2025 (the 2024 EGM area has `electronHlt.json.gz`, this one does not)
 
 ## MUO

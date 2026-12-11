@@ -10,7 +10,7 @@ import numpy as np
 import re
 import tempfile
 from pathlib import Path
-from typing import Dict, Any, Optional, Union, List
+from typing import Dict, Any, Optional, Union, List, Tuple
 
 from darkbottomline.selections import pass_triggers
 
@@ -817,6 +817,35 @@ class CorrectionManager:
         self, electrons: ak.Array, systematic: str = "central", collection: str = "tight_electrons"
     ) -> ak.Array:
         return self.get_electron_sf_nominal_up_down(electrons, collection)[systematic]
+
+    def lepton_id_event_weights(
+        self, objects: Dict[str, Any], flavor: str, n_events: int
+    ) -> Tuple[ak.Array, ak.Array, ak.Array]:
+        """Per-event (central, up, down) lepton ID SF of one flavour ("muon" or "electron").
+
+        Product of the tight_<flavor>s SF over the tight leptons, times the z_sublead_<flavor>s (loose) SF of the
+        Z-candidate sub-leading lepton. The Z(ll) selection requires the sub-leading lepton to be loose only, so it
+        gets the loose SF alone: when it is also tight (is_tight, from objects.build_z_candidates) it is in
+        tight_<flavor>s too, and its tight SF is divided out again. Until 09.12.2026 such a lepton got both SFs
+        (69 % of the 2024 Z(ee) events have two tight electrons: Z(ee) MC 2.3 % low with the cut-based SFs alone, 7.6 %
+        with cut-based x MVA x reco). A sub-leading collection without is_tight keeps that old product (as in
+        event-selection files written before the fix).
+        """
+        var_func = self.get_muon_sf_nominal_up_down if flavor == "muon" else self.get_electron_sf_nominal_up_down
+        keys = ("central", "up", "down")
+        out = [np.ones(n_events, dtype=float) for _ in keys]
+        tight = objects.get(f"tight_{flavor}s")
+        if tight is not None and len(ak.ravel(tight.pt)) > 0:
+            var = var_func(tight, collection=f"tight_{flavor}s")
+            out = [np.asarray(ak.to_numpy(self._per_event_product(var[k])), dtype=float) for k in keys]
+        sub = objects.get(f"z_sublead_{flavor}s")
+        if sub is not None and len(ak.ravel(sub.pt)) > 0:
+            zvar = var_func(sub, collection=f"z_sublead_{flavor}s")
+            if "is_tight" in ak.fields(sub):
+                tvar = var_func(sub, collection=f"tight_{flavor}s")
+                zvar = {k: ak.where(sub.is_tight, zvar[k] / tvar[k], zvar[k]) for k in keys}
+            out = [o * np.asarray(ak.to_numpy(self._per_event_product(zvar[k])), dtype=float) for o, k in zip(out, keys)]
+        return tuple(ak.Array(o) for o in out)
 
     def get_electronHLT_sf_nominal_up_down(
         self, electrons: ak.Array, collection: str = "tight_electrons"
@@ -1879,38 +1908,11 @@ class CorrectionManager:
         w_btag_up = w_btag_true_up * w_btag_mistag_up
         w_btag_down = w_btag_true_down * w_btag_mistag_down
 
-        # Muon
-        w_muon, w_muon_up, w_muon_down = _prod_or_ones(
-            "tight_muons", self.get_muon_sf, self.get_muon_sf_nominal_up_down,
-            collection="tight_muons",
-        )
-        # Z-candidate subleading muon is loose-only (not in tight_muons) and
-        # would otherwise never get an ID SF; fold it in using its own
-        # lepton_sf.muon.z_sublead_muons components (loose ID).
-        w_z_sub_mu, w_z_sub_mu_up, w_z_sub_mu_down = _prod_or_ones(
-            "z_sublead_muons", self.get_muon_sf, self.get_muon_sf_nominal_up_down,
-            collection="z_sublead_muons",
-        )
-        w_muon = w_muon * w_z_sub_mu
-        w_muon_up = w_muon_up * w_z_sub_mu_up
-        w_muon_down = w_muon_down * w_z_sub_mu_down
-
-        # Electron ID
-        w_electron, w_electron_up, w_electron_down = _prod_or_ones(
-            "tight_electrons", self.get_electron_sf, self.get_electron_sf_nominal_up_down,
-            collection="tight_electrons",
-        )
-        # Z-candidate subleading electron is loose-only (not in
-        # tight_electrons) and would otherwise never get an ID SF; fold it in
-        # using the Loose-WP correction (matches its Loose cutBased ID).
-        z_sub_el = objects.get("z_sublead_electrons")
-        if z_sub_el is not None and len(ak.ravel(z_sub_el.pt)) > 0:
-            sub_var = self.get_electron_sf_nominal_up_down(
-                z_sub_el, collection="z_sublead_electrons"
-            )
-            w_electron = w_electron * self._per_event_product(sub_var["central"])
-            w_electron_up = w_electron_up * self._per_event_product(sub_var["up"])
-            w_electron_down = w_electron_down * self._per_event_product(sub_var["down"])
+        # Muon and electron ID: tight leptons x the Z-candidate sub-leading lepton, which gets the loose SF only
+        # (lepton_sf.<flavor>.z_sublead_<flavor>s; a tight sub-leading lepton's tight SF is divided out, see
+        # lepton_id_event_weights).
+        w_muon, w_muon_up, w_muon_down = self.lepton_id_event_weights(objects, "muon", n_events)
+        w_electron, w_electron_up, w_electron_down = self.lepton_id_event_weights(objects, "electron", n_events)
 
         # Electron HLT. Same trigger-OR issue as MET HLT: an event can have a
         # tight electron but have fired only via the MET leg (trigger_cut is

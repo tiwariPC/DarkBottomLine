@@ -7,6 +7,9 @@
 ## EGM
 
 -  `/cvmfs/cms-griddata.cern.ch/cat/metadata/EGM/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15/2025-12-15`
+   (checked 2026-12-09: the newer 2026-12-01 / 2026-12-04 / 2026-12-07 snapshots add HEEP SFs, change the stat/syst splitting and
+   fix the promptMVA SFs; Tight / Loose / wp80iso / wp90iso / Reco* sf, sfup, sfdown are identical, so the local copy is kept;
+   electronHlt.json.gz is unchanged in all of them.)
 
 ## MUO
 

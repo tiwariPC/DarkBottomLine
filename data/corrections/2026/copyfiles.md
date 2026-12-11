@@ -10,7 +10,12 @@ and renamed to `Run3-26Prompt-Summer24-NanoAODv15_<name>.json.gz`. The MC is the
 ## EGM
 
 - `/cvmfs/cms-griddata.cern.ch/cat/metadata/EGM/Run3-26Prompt-Summer24-NanoAODv15/2026-06-08`
-  - `electronSS_EtDependent.json.gz` only (no electron ID or HLT SF)
+  - `electronSS_EtDependent.json.gz` (identical in the 2026-12-02 snapshot)
+- `/cvmfs/cms-griddata.cern.ch/cat/metadata/EGM/Run3-26Prompt-Summer24-NanoAODv15/2026-12-02` (copied 2026-12-09)
+  - `electron.json.gz`: first 2026 electron ID SFs, `Electron-ID-SF` with year `2026Prompt`: Loose, Medium, Tight, wp80iso, wp90iso
+    (pT bins 10-20-35-50-100-200-500-inf; 500-inf is 1.00 +- 0.20). No Reco, Veto or promptMVA yet: configs/2026.yaml takes the
+    Reco SFs from the 2025 file (`electronRecoSF`, placeholder).
+  - no `electronHlt.json.gz` (also not in the combined `Run3-2526Prompt-Summer24-NanoAODv15` area): no electron trigger SF for 2026.
 
 ## MUO
 
