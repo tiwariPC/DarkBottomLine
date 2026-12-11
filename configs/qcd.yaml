@@ -9,7 +9,13 @@ qcd:
   # "spectrum_cr" = binning-independent: the QCD events per DeltaPhi bin (data - MC, as "tail") are fitted as a density
   # p0*exp(p1*x)+p2 (the expected content of a bin is the integral of the function over the bin) over [0, fit.spectrum_fit_range];
   # the yield is the integral of the fit from dphi_cut to 3.14 (see fit.spectrum_* below).
-  method: "tail"
+  # Default since 09.12.2026: "spectrum_cr" with a pure exponential over DeltaPhi in [0.2, 0.5). "tail" sums the fitted cumulative over
+  # the 0.025-wide bins above the cut, so its yield scales with the bin width (0.05 bins: 0.38-0.48x); "tail_at_cut" reads a cumulative
+  # built from the CR alone, which is zero at the cut by construction, and predicts fewer events above 0.3 than are observed in
+  # [0.3, 0.5) when the cut is moved to 0.3 (2-3x too few in 2b). The density fit is binning-independent; the window next to the cut
+  # follows the local slope that sets the yield above it (the spectrum flattens towards the cut: slope -6.5 to -11 at low DeltaPhi,
+  # -4.3 to -6 near 0.5). Study: 9bb5f1c-08122026_default/studies/qcd_method.
+  method: "spectrum_cr"
   # Hybrid: treat the QCD MC (process group below) as part of the MC. The CR residual data - (all MC incl. the QCD MC) is extrapolated with
   # the method above and the QCD MC above the cut is added: QCD = extrapolation(data - MC - QCD MC) + QCD MC (dphi > cut). The relative
   # uncertainty of the MC piece is mc_hybrid_uncertainty (quadrature with its statistical one). Needs the QCD MC filled in the 2D cache.
@@ -19,7 +25,10 @@ qcd:
   output_key: "QCD"          # histogram key written into the region ROOT files (= process_groups label)
   dphi_cut: 0.5              # the SR/CR DeltaPhi cut: the fit is extrapolated to DeltaPhi > dphi_cut
   zero_fraction: 0.01        # QCD2D bins with |QCD/(QCD+MC)| <= this are zeroed (spectrum/tail_at_cut: per bin; tail: whole region at once)
-  norm_uncertainty: 0.20     # flat lnN on the QCD yield, mirrored by combine.yaml systematics.norm_qcd
+  # lnN on the data-driven SR QCD yield per SR, mirrored by combine.yaml systematics.norm_qcd_SR1b / norm_qcd_SR2b (kappa - 1): the largest
+  # one-sided change of the yield over 2024-2026 when the fit window moves to [0.1, 0.5) or [0.3, 0.5) (1b -28 / +36 %, 2b -61 / +124 %),
+  # in quadrature (in log) with the non-QCD MC scaled by 1.1 in the subtraction (1b 6 %, 2b 19 %). The QCD MC in the CRs keeps norm_qcd.
+  norm_uncertainty: {"1b:SR": 0.40, "2b:SR": 1.60}
   exclude_mc_groups: ["QCD"] # process groups NOT subtracted from data (the QCD MC itself)
   # dphi_edges: omitted -> 124 bins of 0.025 up to 3.10 plus [3.10, 3.14] (Run2 binning)
 
@@ -35,10 +44,11 @@ qcd:
     # method "tail": upper edge of the fit = start of the validation range (up to dphi_cut). "auto" = Run2 rule per variable bin by the
     # tail maximum (<= 10: 0.5, < 50: 0.4, else 0.3; all-bins fit: 0.4 if the maximum < 40 else 0.325); a number (e.g. 0.3) fixes it everywhere
     tail_fit_range: "auto"
-    # method "spectrum_cr": upper edge of the fit (events above it, up to dphi_cut, are validation points), function ("exp_const" | "exp"),
+    # method "spectrum_cr": lower / upper edge of the fit (events above it, up to dphi_cut, are validation points), function ("exp_const" | "exp"),
     # bound of p2 in events per unit DeltaPhi (null: the lowest density seen in the fitted bins), bounds of p1, bound of p0 (events / unit DeltaPhi)
     spectrum_fit_range: 0.5
-    spectrum_function: "exp_const"
+    spectrum_fit_min: 0.2       # lower edge of the spectrum_cr fit window (the window is [spectrum_fit_min, spectrum_fit_range])
+    spectrum_function: "exp"    # pure exponential: a floor (exp_const) is not constrained by the CR and dominates the integral to 3.14
     p2_max_density: null
     spectrum_p1_bounds: [-100.0, -0.001]
     p0_max_density: 1.0e9

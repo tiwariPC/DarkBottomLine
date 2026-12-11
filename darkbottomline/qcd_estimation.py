@@ -309,48 +309,85 @@ def _density_bin_integrals(p: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.
     return p0 / p1 * (np.exp(p1 * hi) - np.exp(p1 * lo)) + p2 * (hi - lo)
 
 
+def _fit_exp_profiled(L: np.ndarray, H: np.ndarray, N: np.ndarray, p1_bounds: Sequence[float]) -> Tuple[float, float]:
+    """Poisson fit of the density p0*exp(p1*x) (x measured from the fit window's lower edge) to counts N in bins [L, H]. For fixed p1 the
+    likelihood is maximal at p0 = sum N / sum I_i(p1) (I_i = integral of exp(p1*x) over bin i), so only p1 is minimised: a grid over the
+    bounds, then a bounded scalar search around the best grid point. Returns (p0, p1)."""
+    from scipy.optimize import minimize_scalar
+
+    def integ(k):
+        return (np.exp(k * H) - np.exp(k * L)) / k
+
+    tot = float(N.sum())
+
+    def nll_k(k):
+        I = integ(k)
+        mu = np.clip(tot / I.sum() * I, 1e-12, None)
+        return float(np.sum(mu - N * np.log(mu)))
+
+    k_lo, k_hi = float(p1_bounds[0]), float(p1_bounds[1])
+    grid = -np.geomspace(-k_hi, -k_lo, 200)[::-1]          # k_lo ... k_hi (both negative), log-spaced in |k|
+    vals = [nll_k(k) for k in grid]
+    i = int(np.argmin(vals))
+    a_, b_ = grid[max(i - 1, 0)], grid[min(i + 1, len(grid) - 1)]
+    r = minimize_scalar(nll_k, bounds=(min(a_, b_), max(a_, b_)), method="bounded", options={"xatol": 1e-8})
+    k = float(r.x) if r.fun <= vals[i] else float(grid[i])
+    return tot / float(integ(k).sum()), k
+
+
 def fit_spectrum_density(n: np.ndarray, edges: np.ndarray, fit_hi: float, dphi_cut: float, p0_max: float = 1.0e9,
                          function: str = "exp_const", p1_bounds: Sequence[float] = (-100.0, -1e-3),
-                         p2_max: Optional[float] = None, top: float = 3.14) -> Dict[str, Any]:
-    """Poisson fit of the QCD events per DeltaPhi bin n (QCD CR bins up to fit_hi) with the density f(x) = p0*exp(p1*x) + p2, the
-    expected content of a bin being the integral of f over the bin, so the result does not depend on the binning. The yield is
+                         p2_max: Optional[float] = None, top: float = 3.14, fit_lo: float = 0.0) -> Dict[str, Any]:
+    """Poisson fit of the QCD events per DeltaPhi bin n (QCD CR bins in [fit_lo, fit_hi]) with the density f(x) = p0*exp(p1*x) + p2,
+    the expected content of a bin being the integral of f over the bin, so the result does not depend on the binning. The yield is
     the integral of f from dphi_cut to `top`; its error propagates the fit covariance (g^T C g).
 
-    function "exp": p2 = 0. p2_max None: the floor is bounded by the lowest density seen in the fitted bins (events per unit DeltaPhi).
-    Returns {"yield", "error", "params" (None for an empty histogram), "cov", "fit_range", "chi2", "ndf", ...}.
+    function "exp": p2 = 0, fitted with p0 profiled analytically (_fit_exp_profiled: a one-dimensional minimisation, robust). The
+    three-parameter L-BFGS-B fit used before stopped short of the minimum on the Run 3 CR spectra (-ln L 50-400 above it, yield
+    1.5x too high). "exp_const": L-BFGS-B, also started from the profiled exponential fit. The fit works with x measured from fit_lo
+    (p0 = density at the window's lower edge, a well-scaled starting point); the returned params / cov are converted to the x = 0
+    convention (p0*exp(p1*x) + p2). p2_max None: the floor is bounded by the lowest density seen in the fitted bins (events per unit
+    DeltaPhi). Returns {"yield", "error", "params" (None for an empty histogram), "cov", "fit_range", "fit_lo", "chi2", "ndf", ...}.
     """
     from scipy.optimize import minimize
 
     edges = np.asarray(edges, dtype=float)
     lo, hi = edges[:-1], edges[1:]
     w = hi - lo
-    sel = hi <= fit_hi + 1e-9
+    sel = (hi <= fit_hi + 1e-9) & (lo >= fit_lo - 1e-9)
     nn = np.clip(np.asarray(n, dtype=float), 0.0, None)
-    out: Dict[str, Any] = {"yield": 0.0, "error": 0.0, "params": None, "fit_range": fit_hi, "edges": edges, "counts": nn}
+    out: Dict[str, Any] = {"yield": 0.0, "error": 0.0, "params": None, "fit_range": fit_hi, "fit_lo": fit_lo, "edges": edges, "counts": nn}
     if sel.sum() < 3 or nn[sel].sum() <= 0:
         return out
+    x0 = float(fit_lo)
     dens = nn[sel] / w[sel]
     pos = dens[dens > 0]
     p2_cap = 0.0 if function == "exp" else (float(pos.min()) if p2_max is None else float(p2_max))
     bounds = [(0.0, p0_max), (float(p1_bounds[0]), float(p1_bounds[1])), (0.0, p2_cap)]
-    L, H, N = lo[sel], hi[sel], nn[sel]
+    L, H, N = lo[sel] - x0, hi[sel] - x0, nn[sel]
 
     def nll(q):
         mu = np.clip(_density_bin_integrals(q, L, H), 1e-12, None)
         return float(np.sum(mu - N * np.log(mu)))
 
-    best = None
-    for p1 in (-3.0, -8.0, -20.0):
-        for f2 in (0.0, 0.5):
-            init = np.array([min(float(dens[:3].mean()) * 1.0, p0_max), p1, min(p2_cap * f2, p2_cap)])
+    p0e, p1e = _fit_exp_profiled(L, H, N, p1_bounds)
+    p = np.array([min(p0e, p0_max), p1e, 0.0])
+    if function != "exp":
+        best = None
+        starts = [p.copy(), np.array([p[0], p[1], 0.5 * p2_cap])]
+        starts += [np.array([min(float(dens[:3].mean()), p0_max), p1, f2 * p2_cap]) for p1 in (-3.0, -8.0, -20.0) for f2 in (0.0, 0.5)]
+        for init in starts:
             res = minimize(nll, init, method="L-BFGS-B", bounds=bounds)
             if best is None or res.fun < best.fun:
                 best = res
-    p = np.asarray(best.x, dtype=float)
+        if best.fun < nll(p):
+            p = np.asarray(best.x, dtype=float)
     free = [i for i in range(3) if not (np.isclose(p[i], bounds[i][0], atol=1e-9) or np.isclose(p[i], bounds[i][1], atol=1e-9 * max(1.0, abs(bounds[i][1]))))]
+    if function == "exp" and 2 in free:
+        free.remove(2)
     cov = np.zeros((3, 3))
     if free:
-        steps = np.maximum(np.abs(p) * 1e-3, 1e-6)
+        steps = np.maximum(np.abs(p) * 1e-4, 1e-7)
 
         def f_free(qv):
             full = p.copy(); full[free] = qv
@@ -364,6 +401,13 @@ def fit_spectrum_density(n: np.ndarray, edges: np.ndarray, fit_hi: float, dphi_c
                     cov[i, j] = cf[a_, b_]
         except np.linalg.LinAlgError:
             pass
+    # back to the x = 0 convention: p0 -> p0*exp(-p1*x0), with the Jacobian applied to the covariance
+    if x0 != 0.0:
+        s = np.exp(-p[1] * x0)
+        J = np.array([[s, -x0 * p[0] * s, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        cov = J @ cov @ J.T
+        p = np.array([p[0] * s, p[1], p[2]])
+        L, H = L + x0, H + x0
     a, b = float(dphi_cut), float(top)
     Y = float(_density_bin_integrals(p, np.array([a]), np.array([b]))[0])
     e1 = (np.exp(p[1] * b) - np.exp(p[1] * a)) / p[1] if abs(p[1]) > 1e-9 else (b - a)
@@ -379,7 +423,7 @@ def fit_spectrum_density(n: np.ndarray, edges: np.ndarray, fit_hi: float, dphi_c
 def estimate_region_spectrum_cr(data2d: np.ndarray, data_var2d: np.ndarray, mc_sum2d: np.ndarray, mc_var2d: np.ndarray,
                                 dphi_edges: np.ndarray, qcd_cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Binning-independent estimate: QCD CR = data - MC (zeroed as a whole if <= zero_fraction, negative bins clipped), one density
-    fit per variable bin of the DeltaPhi spectrum over [0, spectrum_fit_range], yield = integral above dphi_cut."""
+    fit per variable bin of the DeltaPhi spectrum over [spectrum_fit_min, spectrum_fit_range], yield = integral above dphi_cut."""
     edges = np.asarray(dphi_edges, dtype=float)
     cut = float(qcd_cfg["dphi_cut"])
     q2d = qcd_cr_2d(data2d, mc_sum2d, edges, cut, float(qcd_cfg.get("zero_fraction", 0.01)))
@@ -391,7 +435,8 @@ def estimate_region_spectrum_cr(data2d: np.ndarray, data_var2d: np.ndarray, mc_s
     for j in range(nvar):
         info = fit_spectrum_density(q2d[:, j], edges, float(fc.get("spectrum_fit_range", 0.5)), cut,
                                     float(fc.get("p0_max_density", 1.0e9)), fc.get("spectrum_function", fc.get("function", "exp_const")),
-                                    fc.get("spectrum_p1_bounds", (-100.0, -1e-3)), fc.get("p2_max_density"))
+                                    fc.get("spectrum_p1_bounds", (-100.0, -1e-3)), fc.get("p2_max_density"),
+                                    fit_lo=float(fc.get("spectrum_fit_min", 0.0)))
         values[j], errors[j] = info["yield"], info["error"]
         infos.append(info)
     return {"values": values, "variances": errors ** 2, "qcd2d": q2d, "qcd_var2d": var2d, "fit_info": infos}
@@ -1018,6 +1063,7 @@ def _plot_fits_spectrum_cr(results: Dict[str, Dict[str, Any]], output_dir: str, 
     cut = float(qcd_cfg["dphi_cut"])
     fc = qcd_cfg["fit"]
     fit_hi = float(fc.get("spectrum_fit_range", 0.5))
+    fit_lo = float(fc.get("spectrum_fit_min", 0.0))
     _rc_backup = matplotlib.rcParams.copy()
     plt.style.use(hep.style.CMS)
     for region, res in results.items():
@@ -1033,7 +1079,7 @@ def _plot_fits_spectrum_cr(results: Dict[str, Dict[str, Any]], output_dir: str, 
         q_all = res["qcd2d"].sum(axis=1)
         info_all = fit_spectrum_density(q_all, edges, fit_hi, cut, float(fc.get("p0_max_density", 1.0e9)),
                                         fc.get("spectrum_function", fc.get("function", "exp_const")),
-                                        fc.get("spectrum_p1_bounds", (-100.0, -1e-3)), fc.get("p2_max_density"))
+                                        fc.get("spectrum_p1_bounds", (-100.0, -1e-3)), fc.get("p2_max_density"), fit_lo=fit_lo)
         extra = f"$\\Sigma$ per-bin fits\n= {res['values'].sum():.1f} $\\pm$ {np.sqrt(res['variances'].sum()):.1f}"
         items.append(("allBins", info_all, q_all, f"{region}\n{var_label} [{vedges[0]:g}, {vedges[-1]:g}]{unit}", extra))
         for tag, info, q, title, ex in items:
@@ -1045,18 +1091,25 @@ def _plot_fits_spectrum_cr(results: Dict[str, Dict[str, Any]], output_dir: str, 
                 ax.text(0.5, 0.5, "no QCD in this bin", transform=ax.transAxes, ha="center")
             else:
                 p = np.asarray(info["params"]); cov = np.asarray(info["cov"])
-                used = pm & (edges[1:] <= fit_hi + 1e-9)
+                used = pm & (edges[1:] <= fit_hi + 1e-9) & (edges[:-1] >= fit_lo - 1e-9)
+                below = pm & (edges[:-1] < fit_lo - 1e-9)
                 ax.errorbar(centres[used], dens[used], yerr=np.sqrt(q[used]) / w[used], fmt="o", color="k", ms=6, label="Used for fit")
-                ax.errorbar(centres[pm & ~used], dens[pm & ~used], yerr=np.sqrt(q[pm & ~used]) / w[pm & ~used], fmt="o", color="magenta",
-                            ms=6, label="Validation")
+                if below.any():
+                    ax.errorbar(centres[below], dens[below], yerr=np.sqrt(q[below]) / w[below], fmt="o", color="grey", mfc="none", ms=6,
+                                label=f"Not fitted ($\\Delta\\phi<{fit_lo:g}$)")
+                val = pm & ~used & ~below
+                if val.any():
+                    ax.errorbar(centres[val], dens[val], yerr=np.sqrt(q[val]) / w[val], fmt="o", color="magenta", ms=6, label="Validation")
                 x = np.linspace(0.0, 1.0, 400)
                 f = _model(p, x)
                 g = np.stack([np.exp(p[1] * x), p[0] * x * np.exp(p[1] * x), np.ones_like(x)])
                 sig = np.sqrt(np.clip(np.einsum("ik,ij,jk->k", g, cov, g), 0, None))
                 ax.fill_between(x, np.clip(f - sig, 1e-3, None), f + sig, color="#90ee90", alpha=0.8, label=r"$\pm1\sigma$")
-                inr = x <= fit_hi
+                inr = (x <= fit_hi) & (x >= fit_lo)
                 ax.plot(x[inr], f[inr], "r-", lw=2, label="Fit")
-                ax.plot(x[~inr], f[~inr], "r--", lw=2, label="Fit function")
+                ax.plot(x[x > fit_hi], f[x > fit_hi], "r--", lw=2, label="Fit function")
+                if fit_lo > 0:
+                    ax.plot(x[x < fit_lo], f[x < fit_lo], "r--", lw=2)
                 cmax = float((f + sig)[x >= 0.55].max())
                 ax.text(0.97, 0.725, rf"$\chi^2$/ndf = {info['chi2']:.2f}/{info['ndf']}" + "\n"
                         + f"p0 = {p[0]:.3g}, p1 = {p[1]:.2f}, p2 = {p[2]:.3g}", transform=ax.transAxes, fontsize=20, ha="right", va="top")

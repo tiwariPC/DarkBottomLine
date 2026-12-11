@@ -3,6 +3,7 @@ Unit tests for Combine integration functionality.
 """
 
 import json
+import re
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -1851,6 +1852,92 @@ class TestRun2Treatment:
         cfg2 = yaml.safe_load(yaml.safe_dump(cfg))
         cfg2["datacard"]["sr_data_driven_nuisances"]["enabled"] = False
         assert CombineDatacardWriter(cfg2)._sr_data_driven_dropped("1b:SR", "pileup") == set()
+
+    def test_rateparam_scaled_nuisances_policy(self, cfg):
+        """Common normalisations (lumi, norm_dyjets) are left off the rateParam-scaled processes on both sides of every
+        link (they cancel in the transfer and only add a flat direction); veto_tau stays on the SR W/ttbar only (real
+        taus from W decays, none in the e/mu CRs) and is dropped for Z(nunu)/Z(ll)."""
+        w = CombineDatacardWriter(cfg)
+        assert w._rateparam_links("1b:SR") == {"wjets": "wjets", "zjets": "zjets"}
+        assert w._rateparam_links("1b:CR_Zee") == {"dyjets": "zjets"}
+        assert w._rateparam_links("2b:CR_Topenu") == {"ttbar": "ttbar"}
+        for name in ("lumi", "norm_dyjets"):
+            assert w._rateparam_policy("1b:SR", name) == ({"wjets", "zjets"}, set())
+            assert w._rateparam_policy("2b:SR", name) == ({"ttbar", "zjets"}, set())
+            assert w._rateparam_policy("1b:CR_Wmunu", name) == ({"wjets"}, set())
+            assert w._rateparam_policy("1b:CR_Zmumu", name) == ({"dyjets"}, set())
+            assert w._rateparam_policy("2b:CR_Topmunu", name) == ({"ttbar"}, set())
+        assert w._rateparam_policy("1b:SR", "veto_tau") == ({"zjets"}, {"wjets"})
+        assert w._rateparam_policy("2b:SR", "veto_tau") == ({"zjets"}, {"ttbar"})
+        assert w._rateparam_policy("1b:CR_Wenu", "veto_tau") == ({"wjets"}, set())
+        assert w._rateparam_policy("2b:CR_Topenu", "veto_tau") == ({"ttbar"}, set())
+        assert w._rateparam_policy("2b:CR_Zee", "veto_tau") == ({"dyjets"}, set())
+        assert w._rateparam_policy("1b:SR", "pileup") == (set(), set())        # not listed: both sides
+        cfg2 = yaml.safe_load(yaml.safe_dump(cfg))
+        cfg2["datacard"]["rateparam_scaled_nuisances"]["enabled"] = False
+        assert CombineDatacardWriter(cfg2)._rateparam_policy("1b:SR", "lumi") == (set(), set())
+        cfg2["datacard"]["rateparam_scaled_nuisances"] = {"enabled": True, "policy": {"lumi": "cancel"}}
+        with pytest.raises(ValueError, match="lumi"):
+            CombineDatacardWriter(cfg2)._rateparam_policy("1b:SR", "lumi")
+
+    @pytest.mark.parametrize("sr_keep_all", [False, True])
+    def test_rateparam_scaled_nuisances_in_datacard_rows(self, cfg, tmp_path, sr_keep_all):
+        """lumi/veto_tau/norm_dyjets rows of an SR and a CR bin, with the Run 2 SR rule (W and ttbar keep nothing) and
+        with every nuisance kept in the SR: same result, as the rateParam policy overrides the SR rule."""
+        c = yaml.safe_load(yaml.safe_dump(cfg))
+        if sr_keep_all:
+            names = list(c["datacard"]["systematics"])
+            c["datacard"]["sr_data_driven_nuisances"]["keep"] = {p: names for p in ("wjets", "zjets", "ttbar")}
+        w = CombineDatacardWriter(c)
+        procs = ["wjets", "zjets", "dyjets", "singletop", "diboson"]
+        rows = {}
+        for region_key, bin_name in (("1b:SR", "sr_bin1"), ("1b:CR_Wmunu", "wl_bin1"), ("1b:CR_Zmumu", "zll_bin1")):
+            lines = []
+            w._write_systematics_block(lines, [bin_name], procs, {bin_name: region_key}, "2024", str(tmp_path),
+                                       "1b", "SR", "Recoil", None)
+            for l in lines:
+                t = l.split()
+                if len(t) > 2 and t[1] == "lnN":
+                    rows.setdefault(re.sub(r"\d{4}", "", t[0]), {})[region_key] = dict(zip(procs, t[2:]))
+        lumi, tau, dy = rows["lumi_13p6TeV_"], rows["CMS_veto_tau"], rows["norm_dyjets"]
+        for rk in lumi:                                         # lumi: never on a scaled process, kept on the MC ones
+            assert lumi[rk]["singletop"] != "-" and lumi[rk]["diboson"] != "-"
+        assert lumi["1b:SR"]["wjets"] == lumi["1b:SR"]["zjets"] == "-"
+        assert lumi["1b:CR_Wmunu"]["wjets"] == "-" and lumi["1b:CR_Zmumu"]["dyjets"] == "-"
+        assert lumi["1b:SR"]["dyjets"] != "-"                   # DY in the SR is MC
+        assert tau["1b:SR"]["wjets"] == "1.060" and tau["1b:SR"]["zjets"] == "-"
+        assert tau["1b:CR_Wmunu"]["wjets"] == "-" and tau["1b:CR_Zmumu"]["dyjets"] == "-"
+        assert dy["1b:SR"]["zjets"] == "-" and dy["1b:CR_Zmumu"]["dyjets"] == "-"
+        assert dy["1b:SR"]["dyjets"] == "1.050" and dy["1b:CR_Wmunu"]["dyjets"] == "1.050"
+        assert dy["1b:CR_Wmunu"]["zjets"] == "1.050"            # Z(nunu) is MC in the W CR
+
+    def test_systematic_regions_filter(self, cfg, tmp_path):
+        """`regions` on a systematic: per-region QCD normalisations (SR / W CRs / others), as keys or roles."""
+        c = yaml.safe_load(yaml.safe_dump(cfg))
+        systs = c["datacard"]["systematics"]
+        for k in [k for k in systs if k.startswith("norm_qcd")]:   # the config's own QCD normalisations, replaced by the test's
+            systs.pop(k)
+        systs["norm_qcd_SR"] = {"type": "lnN", "value": 1.2, "processes": ["qcd"], "regions": ["SR"]}
+        systs["norm_qcd_W"] = {"type": "lnN", "value": 1.5, "processes": ["qcd"], "regions": ["1b:CR_Wmunu", "1b:CR_Wenu"]}
+        systs["norm_qcd_other"] = {"type": "lnN", "value": 1.2, "processes": ["qcd"],
+                                   "regions": ["CR_Topmunu", "CR_Topenu", "CR_Zmumu", "CR_Zee"]}
+        w = CombineDatacardWriter(c)
+        assert w._systematic_in_regions({}, "1b:SR")
+        assert w._systematic_in_regions(systs["norm_qcd_SR"], "2b:SR")
+        assert not w._systematic_in_regions(systs["norm_qcd_SR"], "1b:CR_Wmunu")
+        assert not w._systematic_in_regions(systs["norm_qcd_W"], "2b:CR_Topmunu")
+        procs = ["qcd", "singletop"]
+        seen = {}
+        for region_key, bin_name in (("1b:SR", "sr_bin1"), ("2b:SR", "sr_bin1"), ("1b:CR_Wmunu", "wl_bin1"),
+                                     ("1b:CR_Zmumu", "zll_bin1"), ("2b:CR_Topmunu", "tl_bin1")):
+            lines = []
+            w._write_systematics_block(lines, [bin_name], procs, {bin_name: region_key}, "2024", str(tmp_path),
+                                       region_key.split(":")[0], "SR", "Recoil", None)
+            seen[region_key] = {t[0]: t[2] for t in (l.split() for l in lines) if len(t) > 2 and t[0].startswith("norm_qcd")}
+        assert seen["1b:SR"] == seen["2b:SR"] == {"norm_qcd_SR": "1.200", "norm_qcd_W": "-", "norm_qcd_other": "-"}
+        assert seen["1b:CR_Wmunu"] == {"norm_qcd_SR": "-", "norm_qcd_W": "1.500", "norm_qcd_other": "-"}
+        assert seen["1b:CR_Zmumu"]["norm_qcd_other"] == seen["2b:CR_Topmunu"]["norm_qcd_other"] == "1.200"
+        assert seen["2b:CR_Topmunu"]["norm_qcd_W"] == "-"
 
     def test_one_qcd_scale_nuisance_for_both_z_processes(self, cfg):
         systs = cfg["datacard"]["systematics"]

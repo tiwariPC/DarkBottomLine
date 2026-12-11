@@ -2442,6 +2442,10 @@ def make_event_plots(args):
         plot_config = dict(plot_config or {})
         plot_config["qcd_estimate_dir"] = args.qcd_dir
         logging.info("Using the data-driven QCD estimate from %s", args.qcd_dir)
+        if getattr(args, "qcd_regions", None):
+            plot_config["qcd_estimate_regions"] = [r.strip() for r in args.qcd_regions.split(",") if r.strip()]
+            logging.info("Data-driven QCD only in %s; the other regions keep the QCD MC",
+                         plot_config["qcd_estimate_regions"])
 
     plot_manager = PlotManager(config=plot_config)
     # Recoil threshold (year config event_selection.recoil_min): re-applied to shifted
@@ -3148,7 +3152,8 @@ def run_all(args):
                 # just the plain blind FitDiagnostics fit run_fit_diagnostics
                 # gives (that mode alone is still available separately via
                 # run-combine --mode FitDiagnostics for other callers).
-                for pulls_mode in ("CRonly", "asimov_t0", "sb_inj"):   # sb_t0/sb_t1 are commented out in combine.yaml
+                pulls_modes = getattr(args, "pulls_modes", None) or ["CRonly", "asimov_t0", "sb_inj"]
+                for pulls_mode in pulls_modes:   # sb_t0/sb_t1 are commented out in combine.yaml
                     runner.run_pulls(workspace_file, str(card_dir), str(datacard_file),
                                       mode=pulls_mode, year=era_label, mass_point=mass_point,
                                       category=merged_category_label)
@@ -3386,6 +3391,9 @@ Examples:
                                help="Plotting YAML (default: configs/plotting.yaml)")
     analyze_parser.add_argument("--qcd-dir", default=None,
                                help="Folder with qcd_*.root from `estimate-qcd`: use the data-driven QCD in the region plots/ROOT files")
+    analyze_parser.add_argument("--qcd-regions", default=None,
+                               help="With --qcd-dir: comma-separated region keys that take the estimate (e.g. 1b:SR,2b:SR); "
+                                    "the other regions keep the QCD MC (default: every region takes it)")
     analyze_parser.add_argument("--output-dir", default="outputs",
                                help="Output directory for plots (default: outputs)")
     analyze_parser.add_argument("--show-data", action="store_true", default=False,
@@ -3799,6 +3807,8 @@ Examples:
                                         "prefit-postfit", "limit", "all"],
                                default=["all"], help="Pipeline stages to run")
     run_all_parser.add_argument("--mass-points", nargs="+", help="Restrict to specific mass points (overrides combine.yaml signal_grid.points)")
+    run_all_parser.add_argument("--pulls-modes", nargs="+", choices=["CRonly", "asimov_t0", "sb_inj"], default=None,
+                                help="Fits of the pulls stage (default: all three, CRonly asimov_t0 sb_inj)")
     run_all_parser.add_argument("--prefit-postfit-output", default=None,
                                 help="Directory for the prefit-postfit stage plots (<dir>/<mass_point>/...); default: "
                                      "advanced.prefit_postfit.output_dir, else <card dir>/prefit_postfit")

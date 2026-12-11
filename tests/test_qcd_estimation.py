@@ -122,12 +122,16 @@ def test_combine_yaml_wires_qcd_as_data_driven_process():
     assert dc["processes"]["qcd"]["enabled"] is True
     assert dc["processes"]["qcd"]["plot_group_label"] == "QCD"
     syst = dc["systematics"]
-    assert syst["norm_qcd"]["type"] == "lnN" and syst["norm_qcd"]["processes"] == ["qcd"]
     qcd_yaml = yaml.safe_load(open(Path(__file__).parent.parent / "configs" / "qcd.yaml"))["qcd"]
-    assert syst["norm_qcd"]["value"] == pytest.approx(1.0 + qcd_yaml["norm_uncertainty"])
+    # one lnN per SR on the data-driven QCD, kappa = 1 + qcd.norm_uncertainty of that SR; norm_qcd = the QCD MC of the CRs only
+    for name, region in (("norm_qcd_SR1b", "1b:SR"), ("norm_qcd_SR2b", "2b:SR")):
+        assert syst[name]["type"] == "lnN" and syst[name]["processes"] == ["qcd"] and syst[name]["regions"] == [region]
+        assert syst[name]["value"] == pytest.approx(1.0 + qcd_yaml["norm_uncertainty"][region])
+    assert syst["norm_qcd"]["type"] == "lnN" and syst["norm_qcd"]["processes"] == ["qcd"]
+    assert not any(r.endswith("SR") for r in syst["norm_qcd"]["regions"])
     # data-driven: no MC-only nuisances on QCD
     for name, s in syst.items():
-        if name != "norm_qcd":
+        if not name.startswith("norm_qcd"):
             assert "qcd" not in s.get("processes", []), name
 
 
@@ -174,6 +178,31 @@ def test_plot_manager_swaps_qcd_row_for_estimate(tmp_path):
     assert [r[0] for r in pm._apply_qcd_estimate(rows, "1b:SR", "MET_pt", edges)] == ["ttbar"]
     # no qcd dir configured -> untouched
     assert PlotManager(config={})._apply_qcd_estimate(rows, "1b:SR", "Recoil", edges) == rows
+
+
+def test_plot_manager_qcd_estimate_only_in_listed_regions(tmp_path):
+    """qcd_estimate_regions: the SR takes the DeltaPhi estimate, a region not listed (W CR) keeps the QCD MC for
+    every variable; without the list a region with no estimate file loses its QCD row (the old behaviour)."""
+    from darkbottomline.plotting import PlotManager
+    from darkbottomline.combine_inputs import write_hist
+    edges = np.array([250.0, 300.0, 400.0, 550.0, 1000.0])
+    qe_vals = np.array([5.0, 4.0, 3.0, 2.0])
+    with uproot.recreate(str(tmp_path / "qcd_1b_SR_Recoil.root")) as f:
+        write_hist(f, "QCD", qe_vals, edges, qe_vals)
+    mc = np.ones(4)
+    rows = [("ttbar", mc, mc), ("QCD", 100 * mc, mc)]
+    pm = PlotManager(config={"qcd_estimate_dir": str(tmp_path), "qcd_estimate_regions": ["1b:SR", "2b:SR"]})
+    out = dict((r[0], r) for r in pm._apply_qcd_estimate(rows, "1b:SR", "Recoil", edges))
+    assert out["QCD"][1].tolist() == qe_vals.tolist()
+    assert [r[0] for r in pm._apply_qcd_estimate(rows, "1b:SR", "MET_pt", edges)] == ["ttbar"]   # listed: never mixed
+    for var in ("Recoil", "mt"):
+        assert pm._apply_qcd_estimate(rows, "1b:CR_Wmunu", var, edges) == rows                 # not listed: MC kept
+    old = PlotManager(config={"qcd_estimate_dir": str(tmp_path)})
+    assert [r[0] for r in old._apply_qcd_estimate(rows, "1b:CR_Wmunu", "Recoil", edges)] == ["ttbar"]
+    # the "QCD (data-driven)" legend label follows the same rule
+    assert pm._qcd_estimate_applies("1b:SR") and not pm._qcd_estimate_applies("1b:CR_Wmunu")
+    assert old._qcd_estimate_applies("1b:CR_Wmunu") and not old._qcd_estimate_applies("event_selection")
+    assert not PlotManager(config={})._qcd_estimate_applies("1b:SR")
 
 
 def test_fit_never_grows_with_dphi():
@@ -378,6 +407,35 @@ def test_spectrum_cr_method_is_selected_by_config_and_empty_bins_give_zero():
     res = qe.estimate_region_from_2d(data, data, mc, mc, e, cfg)
     assert res["values"][1] == 0.0 and res["values"][0] == pytest.approx(_truth(c=0.0), rel=0.35)
     assert res["variances"][0] > 0
+
+
+def test_spectrum_exp_fit_with_a_window_recovers_a_pure_exponential():
+    e = qe.DEFAULT_DPHI_EDGES
+    n = np.where(e[1:] <= 0.5 + 1e-9, _toy_spectrum(e, c=0.0), 0.0)      # exact expectation of a pure exponential
+    for lo in (0.0, 0.2):
+        info = qe.fit_spectrum_density(n, e, 0.5, 0.5, function="exp", fit_lo=lo)
+        assert info["params"][1] == pytest.approx(-6.0, rel=1e-4)
+        assert info["params"][0] == pytest.approx(4000.0, rel=1e-4)        # returned in the x = 0 convention
+        assert info["yield"] == pytest.approx(_truth(c=0.0), rel=1e-4)
+        assert info["fit_lo"] == lo
+
+
+def test_spectrum_exp_fit_is_at_the_likelihood_minimum():
+    # large counts and a steep spectrum (the regime where the former 3-parameter L-BFGS-B fit stopped short of the minimum)
+    e = qe.DEFAULT_DPHI_EDGES
+    n = np.where(e[1:] <= 0.5 + 1e-9, _toy_spectrum(e, a=2.0e5, b=7.0, c=0.0, seed=3, noise=True), 0.0)
+    info = qe.fit_spectrum_density(n, e, 0.5, 0.5, function="exp", fit_lo=0.2)
+    p = np.asarray(info["params"])
+    sel = (e[1:] <= 0.5 + 1e-9) & (e[:-1] >= 0.2 - 1e-9)
+    L, H, N = e[:-1][sel], e[1:][sel], n[sel]
+
+    def nll(q):
+        mu = qe._density_bin_integrals(np.array([q[0], q[1], 0.0]), L, H)
+        return float(np.sum(mu - N * np.log(mu)))
+    f0 = nll(p[:2])
+    for d in ((1.001, 1.0), (0.999, 1.0), (1.0, 1.001), (1.0, 0.999)):
+        assert nll(p[:2] * np.array(d)) >= f0 - 1e-6
+    assert info["error"] > 0 and info["ndf"] == int(sel.sum()) - 2
 
 
 # ---- hybrid: extrapolation of data - MC - QCD MC, plus the QCD MC above the cut ----------------------------------

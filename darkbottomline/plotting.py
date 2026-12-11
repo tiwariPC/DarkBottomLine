@@ -684,6 +684,11 @@ class PlotManager:
         # the QCD MC (see _apply_qcd_estimate).
         self._qcd_estimate_dir: Optional[str] = self.config.get("qcd_estimate_dir")
         self._qcd_estimate_cache: Dict[Tuple[str, str, str], Any] = {}
+        # Regions (regions.yaml keys, e.g. ["1b:SR", "2b:SR"]) that take the estimate; every other region keeps its
+        # QCD MC. Unset: every region takes it, and a region without an estimate file has no QCD entry. Lets the SR use
+        # the DeltaPhi extrapolation while the lepton CRs keep the MC (their QCD has real MET; see qcd_estimation.py).
+        regions = self.config.get("qcd_estimate_regions")
+        self._qcd_estimate_regions: Optional[set] = None if regions is None else set(regions)
 
         logging.debug("Plot manager initialized")
 
@@ -1303,13 +1308,20 @@ class PlotManager:
             self._qcd_estimate_cache[key] = res
         return self._qcd_estimate_cache[key]
 
+    def _qcd_estimate_applies(self, region: str) -> bool:
+        """True if the region's QCD comes from the data-driven estimate (qcd_estimate_dir set, region listed in qcd_estimate_regions if given)."""
+        if not self._qcd_estimate_dir or region == "event_selection":
+            return False
+        return self._qcd_estimate_regions is None or region in self._qcd_estimate_regions
+
     def _apply_qcd_estimate(self, background_rows, region: str, variable: str, bins: np.ndarray):
         """Swap the QCD MC row for the data-driven estimate (no-op without qcd_estimate_dir).
 
         The estimate only exists for the variable it was binned in (the Combine fit variable). For every
         other variable the QCD MC row is dropped, so the stack never mixes MC and data-driven QCD.
+        With qcd_estimate_regions set, a region not listed keeps its QCD MC row for every variable.
         """
-        if not self._qcd_estimate_dir or region == "event_selection":
+        if not self._qcd_estimate_applies(region):
             return background_rows
         info = self._parse_region_name(region)
         est = self._load_qcd_estimate(info["category"], info["region_dir"], variable)
@@ -1389,7 +1401,7 @@ class PlotManager:
                      or color_map.get(simplify_sample_label(label), "#3f90da"))
             disp_label = (self._group_labels.get(label)
                           or _get_legend_label(label))
-            if label == "QCD" and self._qcd_estimate_dir and region != "event_selection":
+            if label == "QCD" and self._qcd_estimate_applies(region):
                 # the row is the data-driven estimate (_apply_qcd_estimate), not the Mu-enriched MC of the group label
                 disp_label = "QCD (data-driven)"
             ax.stairs(
@@ -2496,8 +2508,8 @@ class PlotManager:
                 # Normalise: drop rows whose shape doesn't match bins_ref (continued from above)
                 _is_sr = region.endswith(":SR")
                 if _is_sr and not show_data:
-                    # Blinded SR: use total bkg-sum as pseudo-data
-                    data_hist = total_mc
+                    # Blinded SR: use total bkg-sum as pseudo-data (with the data-driven QCD where it replaces the MC, as in the stack)
+                    data_hist = sum(h for _, h, _ in self._apply_qcd_estimate(bkg_rows, region, var, bins_ref))
                     logging.debug("  %s/%s: blinded SR, using bkg-sum as pseudo-data (sum=%.3f)", region, var, float(np.sum(total_mc)))
                 else:
                     data_hist = _data_hist_for_region(region, var, bins_ref)
@@ -3955,8 +3967,8 @@ class PlotManager:
                 _is_sr = region_name.endswith(":SR")
 
                 if _is_sr and not show_data:
-                    # Blinded SR: use total bkg-sum as pseudo-data points
-                    bkg_total = sum(h for _, h, _ in bkg_rows)
+                    # Blinded SR: use total bkg-sum as pseudo-data points (with the data-driven QCD where it replaces the MC, as in the stack)
+                    bkg_total = sum(h for _, h, _ in self._apply_qcd_estimate(bkg_rows, region_name, var, bins_ref))
                     data_hist = bkg_total
                     logging.debug("  %s/%s: blinded SR, using bkg-sum as pseudo-data (sum=%.3f)", region_name, var, float(np.sum(bkg_total)))
                 else:

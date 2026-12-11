@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import uproot
@@ -268,6 +268,73 @@ class CombineDatacardWriter:
                     dropped.add(p)
         return dropped
 
+    @staticmethod
+    def _systematic_in_regions(sys_config: Dict[str, Any], region_key: str) -> bool:
+        """Optional `regions` list of a systematic: the regions it acts in, as full regions.yaml keys ("1b:SR") or
+        roles ("SR", "CR_Wmunu"; a role matches both categories). Unset: every region (gated_by_cut still applies).
+        Used where one process needs independent nuisances per region, e.g. a QCD normalisation per estimate method
+        (norm_qcd_SR for the DeltaPhi extrapolation in the SRs, norm_qcd_W for the MC in the W CRs). A merged e+mu
+        channel is matched by the key of its first per-channel region (CR_Wmunu for Wlnu): list both channels."""
+        regions = sys_config.get("regions")
+        if regions is None:
+            return True
+        return region_key in regions or region_key.split(":")[-1] in regions
+
+    _RATEPARAM_POLICIES = ("drop", "sr_only", "both")
+
+    def _rateparam_links(self, region_key: str) -> Dict[str, str]:
+        """{process: link} for the processes a per-bin rateParam scales in this region, the link being the SR process
+        of the rateParam (sr_rate_parameters `process`: wjets, zjets or ttbar). In the SR these are the sr_rate_parameters
+        processes; in a CR the processes of the rate_parameters entries listing the region (DY in a Z CR links to zjets,
+        the Z(nunu) it normalises in the SR)."""
+        category = region_key.split(":")[0]
+        entries = self.datacard_config.get("sr_rate_parameters", {}).get(category, [])
+        as_list = lambda p: [p] if isinstance(p, str) else list(p or [])
+        links: Dict[str, str] = {}
+        if region_key.endswith(":SR"):
+            for entry in entries:
+                for p in as_list(entry.get("process")):
+                    links[p] = p
+            return links
+        rate_parameters = self.datacard_config.get("rate_parameters", {})
+        for entry in entries:
+            sr_procs = as_list(entry.get("process"))
+            for name in list(entry.get("unmerged", [])) + [entry.get("merged")]:
+                rp = rate_parameters.get(name) or {}
+                if region_key in rp.get("regions", []):
+                    for p in rp.get("processes", []):
+                        links[p] = sr_procs[0] if sr_procs else p
+        return links
+
+    def _rateparam_policy(self, region_key: str, sys_name: str) -> Tuple[set, set]:
+        """rateparam_scaled_nuisances: how a nuisance is applied to the rateParam-scaled processes of this region.
+        After the fit a nuisance reaches the SR only through (effect on the SR process) / (effect on its CR partner), so
+          drop:    common to both sides (e.g. luminosity): cancels in the transfer and only adds a flat direction to
+                   the fit -> not applied to the scaled processes, SR or CR side
+          sr_only: does not cancel (e.g. the tau veto on real taus from W decays in the SR W/ttbar, absent in the e/mu
+                   CRs) -> applied to the SR process only, not to its CR partner (a transfer-factor uncertainty)
+          both:    applied on both sides (default for nuisances not listed): the SR/CR difference reaches the SR
+        The policy is a string or a mapping keyed by the link (wjets, zjets, ttbar; `default` for the others). Returns
+        (dropped, forced): processes to leave out here, and SR processes that keep the nuisance even where
+        sr_data_driven_nuisances would drop it. Processes no rateParam scales here are never affected."""
+        cfg = self.datacard_config.get("rateparam_scaled_nuisances", {})
+        if not cfg.get("enabled", False):
+            return set(), set()
+        policy = cfg.get("policy", {}).get(sys_name)
+        if policy is None:
+            return set(), set()
+        is_sr = region_key.endswith(":SR")
+        dropped, forced = set(), set()
+        for proc, link in self._rateparam_links(region_key).items():
+            p = policy.get(link, policy.get("default", "both")) if isinstance(policy, dict) else policy
+            if p not in self._RATEPARAM_POLICIES:
+                raise ValueError(f"rateparam_scaled_nuisances.policy.{sys_name}: '{p}' is not one of {self._RATEPARAM_POLICIES}")
+            if p == "drop" or (p == "sr_only" and not is_sr):
+                dropped.add(proc)
+            elif p == "sr_only":
+                forced.add(proc)
+        return dropped, forced
+
     def _write_systematics_block(self, lines: List[str], bin_names: List[str],
                                   process_keys: List[str], region_key_by_bin: Dict[str, str],
                                   year: str, region_root_dir: str, category: str,
@@ -288,8 +355,10 @@ class CombineDatacardWriter:
             for bin_name in bin_names:
                 applies_here = systematic_applies_to_region(
                     self.regions_config, region_key_by_bin[bin_name], gated_by_cut,
-                )
+                ) and self._systematic_in_regions(sys_config, region_key_by_bin[bin_name])
                 dropped = self._sr_data_driven_dropped(region_key_by_bin[bin_name], sys_name)
+                rp_dropped, rp_forced = self._rateparam_policy(region_key_by_bin[bin_name], sys_name)
+                dropped = (dropped - rp_forced) | rp_dropped
                 for proc in process_keys:
                     if not (applies_here and proc in sys_processes) or proc in dropped:
                         sys_line += " -"
@@ -737,6 +806,8 @@ class CombineDatacardWriter:
                         continue
                     if not systematic_applies_to_region(self.regions_config, region_key,
                                                          sys_config.get("gated_by_cut")):
+                        continue
+                    if not self._systematic_in_regions(sys_config, region_key):
                         continue
 
                     syst_suffix = self._resolve_syst_suffix(sys_config, year)
@@ -1633,8 +1704,10 @@ class CombineRunner:
         by reading pulls_oneRP.sh in full: with SR masked, FitDiagnostics
         only produces a fit_b RooFitResult (no S+B fit is meaningful without
         a signal region), so CRonly's post-fit values are read directly via
-        plotPostNuisance_combine.C (fit_b -> post-fit central+uncertainty
-        plot), NOT diffNuisances.py (which requires fit_s and raises
+        plotPostNuisance_combine.C (fit_b + nuisances_prefit -> pulls
+        (theta - theta_0)/sigma_0, Poisson-type autoMCStats parameters as
+        (theta - n)/sqrt(n), and the rateParams on separate
+        pulls_<tag>_rateParams_<page> pages), NOT diffNuisances.py (which requires fit_s and raises
         "does not contain the output of the signal fit 'fit_s'" otherwise —
         reproduced against real combine 10.6.1). asimov_t0/sb_t0/sb_t1 run
         diffNuisances.py -g (pull extraction into a ROOT "nuisances"
@@ -1645,9 +1718,9 @@ class CombineRunner:
         the other 3 modes run unmasked with different -t/--expectSignal
         combinations.
 
-        Returns the first page's .pdf path (paginated — see PlotPulls.C/
-        plotPostNuisance_combine.C for the full file set when there are
-        >89-90 nuisances).
+        Returns the first page's .pdf path (paginated, 90 parameters per
+        page — see PlotPulls.C/plotPostNuisance_combine.C for the full file
+        set).
         """
         if mode not in self._PULLS_MODES:
             raise ValueError(f"Unknown pulls mode '{mode}', expected one of {list(self._PULLS_MODES)}")

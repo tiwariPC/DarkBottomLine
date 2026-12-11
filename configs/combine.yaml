@@ -175,14 +175,17 @@ datacard:
 
     # Flat background normalization uncertainties, matching Run2's real
     # values (datacard_template_1b_perBin_asChanel_addProcs.yaml: norm_stop
-    # 1.1, norm_diboson 1.2, norm_smh 1.2, norm_dyjets 1.05). norm_qcd is the
-    # flat 20% on the data-driven QCD yield (configs/qcd.yaml qcd.norm_uncertainty); its fit statistical
-    # error is carried by the bin variance of the QCD histogram (mcStats).
+    # 1.1, norm_diboson 1.2, norm_smh 1.2, norm_dyjets 1.05). The QCD normalisations are below; the fit
+    # statistical error of the data-driven SR QCD is carried by the bin variance of the QCD histogram (mcStats).
     norm_diboson: {type: "lnN", value: 1.2,  processes: ["diboson"]}
     norm_dyjets:   {type: "lnN", value: 1.05, processes: ["dyjets", "zjets"]}   # Run 2: dyjets in the CRs, zjets in the SR
     norm_smhiggs: {type: "lnN", value: 1.2,  processes: ["smhiggs"]}
     norm_singletop: {type: "lnN", value: 1.1, processes: ["singletop"]}
-    norm_qcd:      {type: "lnN", value: 1.2,  processes: ["qcd"]}
+    # QCD normalisation per estimate (09.12.2026): norm_qcd = the QCD MC in the CRs (20 %); norm_qcd_SR1b / norm_qcd_SR2b = the
+    # data-driven SR QCD (configs/qcd.yaml method spectrum_cr; kappa = 1 + qcd.norm_uncertainty: fit-window and MC-subtraction spread).
+    norm_qcd:      {type: "lnN", value: 1.2,  processes: ["qcd"], regions: ["CR_Wmunu", "CR_Wenu", "CR_Topmunu", "CR_Topenu", "CR_Zmumu", "CR_Zee"]}
+    norm_qcd_SR1b: {type: "lnN", value: 1.4,  processes: ["qcd"], regions: ["1b:SR"]}
+    norm_qcd_SR2b: {type: "lnN", value: 2.6,  processes: ["qcd"], regions: ["2b:SR"]}
 
     # The b-tag weight is applied to every selected jet in every region (SF on tagged jets,
     # (1-SF*eff)/(1-eff) on untagged ones), split into two independent components with their
@@ -353,6 +356,30 @@ datacard:
       zjets: [pdf_envelope, qcdscale_dyjets, norm_dyjets]
       wjets: []
       ttbar: []
+
+  # Nuisances on the processes a per-bin rateParam scales (W, Z, ttbar in the SR and their partner in the linked CR bin).
+  # After the fit a nuisance reaches the SR only through (effect on the SR process) / (effect on the CR process): one with
+  # the same relative effect on both sides is absorbed by the rateParam, changes nothing in the SR and only adds a flat
+  # direction that spoils the fit covariance (global correlation ~0.9999, post-fit errors anywhere between 0.2 and 2).
+  #   drop:    not applied to the scaled processes, SR or CR side (common to both: cancels in the transfer)
+  #   sr_only: applied to the SR process only, not to its CR partner (does not cancel: a transfer-factor uncertainty);
+  #            overrides sr_data_driven_nuisances for that process
+  #   both:    applied on both sides, the default for nuisances not listed
+  # A mapping is keyed by the SR process of the link (wjets, zjets, ttbar; `default` for the rest). Processes no rateParam
+  # scales (single top, diboson, SM Higgs, QCD, signal, DY and Z(nunu) outside their rateParam bins) keep the nuisance.
+  # Run 2 applied these on the CR side only (an effective 6% veto_tau and 2% lumi uncertainty on the SR W/Z/ttbar), and
+  # norm_dyjets on both sides (cancelling).
+  rateparam_scaled_nuisances:
+    enabled: true
+    policy:
+      lumi: drop             # same luminosity in the SR and the CR
+      norm_dyjets: drop      # the DY normalisation in the Z CRs is what the Z(ll) rateParam measures; kept on DY in the
+                             # SR and the W/top CRs, where DY comes from the MC
+      veto_tau: {wjets: sr_only, ttbar: sr_only, zjets: drop}   # real taus from W decays in the SR W/ttbar, none in the
+                                                                # e/mu CRs; neither Z(nunu) nor Z(ll) has real taus
+      ewk: drop              # EWK NLO on W / Z(nunu) / DY: the same relative shape in the SR and its CR (transfer 0.1-0.5 %),
+                             # absorbed by the rateParams (fit correlation 0.994) and spoiling the CR-only covariance (+-3.2);
+                             # dropping it moved the expected limits by < 0.5-0.8 % (9bb5f1c-08122026_default, ewk: drop study)
 
   # `process` below is the SR process the parameter scales. For Z it is zjets (Z->nunu+jets): the
   # Z(ll) CR parameter is floated on dyjets (Z->ll+jets) in the CR and scales Z->nunu in the SR
