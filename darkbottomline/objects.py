@@ -680,10 +680,13 @@ def build_objects(events: ak.Array, config: Dict[str, Any], verbose: bool = Fals
         pt_lead_min_mu=mu_pt_min, pt_lead_min_el=el_pt_min, pt_sublead_min=10.0
     )
 
+    # Type-1 MET, computed once and used for mT, recoil, the stored MET branches
+    # and the dPhi(jet, MET) cut, so all of them see the same MET. (Before
+    # 11.12.2026 mT used the stored NanoAOD PuppiMET instead.)
+    met_pt, met_phi = _type1_met(events, corrections)
+
     # W transverse mass per flavor: leading tight lepton vs MET
-    _met_pt_mt  = _met_field(events, "PuppiMET_pt",  "PFMET_pt",  "MET_pt")
-    _met_phi_mt = _met_field(events, "PuppiMET_phi", "PFMET_phi", "MET_phi")
-    mt_mu, mt_el = build_transverse_mass(tight_muons, tight_electrons, _met_pt_mt, _met_phi_mt)
+    mt_mu, mt_el = build_transverse_mass(tight_muons, tight_electrons, met_pt, met_phi)
 
     # Photon veto collection: pixel-seed veto in select_photons, then ΔR-cleaned
     # against loose electrons AND muons (Run 2 parity: SkimTree cleanedPho_ag_ele/ag_mu).
@@ -721,8 +724,11 @@ def build_objects(events: ak.Array, config: Dict[str, Any], verbose: bool = Fals
         dr_jet
     )
 
-    # Apply jet cleaning
+    # Apply jet cleaning, then order by the corrected pT: NanoAOD orders jets by
+    # its own (stored) pT, which the JEC re-application can reshuffle, and the
+    # leading/subleading jet variables and b-tag flags take jets by position.
     cleaned_jets = selected_jets[jet_cleaning_mask]
+    cleaned_jets = cleaned_jets[ak.argsort(cleaned_jets.pt, axis=1, ascending=False)]
 
     # Get b-tagging mask for cleaned jets
     bjet_mask = get_bjet_mask(cleaned_jets, config["btagging"])
@@ -732,10 +738,7 @@ def build_objects(events: ak.Array, config: Dict[str, Any], verbose: bool = Fals
         print(f"    Jets after cleaning: {ak.sum(ak.num(cleaned_jets, axis=1))}")
         print(f"    B-jets identified: {ak.sum(ak.num(selected_bjets, axis=1))}")
 
-    # Compute central recoil + JES/JER shifted variants
-    # Type-1 MET computed once here and reused for recoil, the stored MET
-    # branches and the dPhi(jet, MET) cut, so all of them see the same MET.
-    met_pt, met_phi = _type1_met(events, corrections)
+    # Compute central recoil + JES/JER shifted variants (met_pt/met_phi: Type-1 MET from above)
     recoil, recoil_phi = _recoil_from_met(met_pt, met_phi, selected_muons, selected_electrons)
 
     # Lepton pT sums are invariant across MET shifts — compute once, reuse for all

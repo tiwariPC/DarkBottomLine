@@ -139,7 +139,7 @@ def test_fill_file_2d_applies_region_cuts_without_dphi(tmp_path):
     n = 6
     branches = {
         "event": np.arange(n),
-        "dPhi_jetMET": np.array([0.1, 0.1, 0.7, 2.0, 0.1, 0.1]),
+        "dPhi_jetRecoil": np.array([0.1, 0.1, 0.7, 2.0, 0.1, 0.1]),   # min DeltaPhi(jet, MET + leptons), the DeltaPhi cut variable
         "Recoil": np.array([260.0, 310.0, 260.0, 2000.0, 260.0, 260.0]),
         "n_jets": np.array([1, 1, 1, 1, 5, 1]),
         "full_event_weight": np.full(n, 2.0),

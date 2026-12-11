@@ -24,6 +24,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .regions import DPHI_CUT_KEYS, min_dphi_jet_recoil
+
 DEFAULT_DPHI_EDGES = np.append(np.linspace(0.0, 3.10, 125), 3.14)   # Run2: 124 bins of 0.025 up to 3.10 plus [3.10, 3.14] (125 bins; 0.5 is an edge)
 DEFAULT_P1_BOUNDS = (-100.0, -1.0)   # QCD falls with DeltaPhi: only decaying exponentials (a positive p1 blew up in low-stat CRs)
 
@@ -556,7 +558,7 @@ def region_without_dphi(region_cfg: Dict[str, Any], name: str):
     """A Region built from region_cfg with the DeltaPhi cut removed."""
     from .regions import Region
     cfg = dict(region_cfg)
-    cfg["cuts"] = {k: v for k, v in region_cfg.get("cuts", {}).items() if k != "DeltaPhi"}
+    cfg["cuts"] = {k: v for k, v in region_cfg.get("cuts", {}).items() if k not in DPHI_CUT_KEYS}
     return Region(name, cfg)
 
 
@@ -569,7 +571,7 @@ def qcd_region_config(regions_cfg: Dict[str, Any], region: str, qcd_cfg: Dict[st
     name = (qcd_cfg.get("regions", {}).get(region, {}) or {}).get("qcd_region")
     if not name or name not in regions_cfg:
         return regions_cfg[region]
-    strip = lambda cfg: {k: v for k, v in cfg.get("cuts", {}).items() if k != "DeltaPhi"}
+    strip = lambda cfg: {k: v for k, v in cfg.get("cuts", {}).items() if k not in DPHI_CUT_KEYS}
     phys, qcd = regions_cfg[region], regions_cfg[name]
     if strip(phys) != strip(qcd) or phys.get("trigger") != qcd.get("trigger"):
         raise ValueError(f"QCD region {name} differs from {region} by more than the DeltaPhi cut")
@@ -601,10 +603,11 @@ def fill_file_2d(path: Path, regions: Dict[str, Any], variables: Dict[str, str],
         tree = f["Events"]
         names = [str(k) for k in tree.keys()
                  if not str(k).startswith(("weight_", "GenModel_"))]
-        for chunk in tree.iterate(filter_name=names, step_size=step_size, library="np"):
-            chunk = {k: v for k, v in chunk.items() if isinstance(v, np.ndarray) and v.ndim == 1 and v.dtype != object}
+        for arr in tree.iterate(filter_name=names, step_size=step_size, library="ak"):
+            chunk = {k: ak.to_numpy(arr[k]) for k in arr.fields if arr[k].ndim == 1 and str(ak.type(arr[k]).content) != "string"}
             events = ak.Array(chunk)
-            dphi = np.asarray(chunk["dPhi_jetMET"], dtype=float)
+            # min DeltaPhi(jet, MET + leptons), the variable of the region cut DeltaPhi (all jets: the jagged jet_phi branch)
+            dphi = min_dphi_jet_recoil(events if "jet_phi" not in arr.fields else ak.with_field(events, arr["jet_phi"], "jet_phi"))
             w = (np.ones(len(dphi)) if is_data
                  else np.asarray(chunk.get(weight_branch, np.ones(len(dphi))), dtype=float) * scale)
             for rname, region in regions.items():

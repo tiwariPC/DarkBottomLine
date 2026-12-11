@@ -352,14 +352,30 @@ def _jet_composite_variables(
 
 
 def _dphi_jet_met(objects: Dict[str, Any], met_phi: np.ndarray) -> np.ndarray:
-    """Min |delta phi| between any jet and MET, wrapped to [0, pi]."""
-    jets = objects.get('jets', ak.Array([]))
-    raw = np.abs(ak.to_numpy(ak.fill_none(
-        ak.min(np.abs(jets.phi - met_phi.astype(np.float32)), axis=1),
-        np.float32(SENTINEL),
-    )))
-    return np.where(raw >= 0, np.minimum(raw, np.float32(2 * np.pi) - raw), raw).astype(np.float32)
+    """Min |delta phi| between any jet and MET, wrapped to [0, pi]; SENTINEL without jets.
 
+    Each jet's |delta phi| is wrapped before the minimum (until 10.12.2026 the raw |phi_jet - phi_MET| was minimised and wrapped
+    afterwards, so a jet close to MET across phi = +-pi lost to a farther one: dPhi_jetMET of older event selections is wrong for
+    about a third of the 1b SR events; regions.py recomputes the DeltaPhi cut variables from jet_phi)."""
+    jets = objects.get('jets', ak.Array([]))
+    d = np.abs(jets.phi - met_phi.astype(np.float32)) % np.float32(2 * np.pi)
+    d = ak.where(d > np.pi, np.float32(2 * np.pi) - d, d)
+    return np.asarray(ak.to_numpy(ak.fill_none(ak.min(d, axis=1), np.float32(SENTINEL))), dtype=np.float32)
+
+
+
+def _dphi_jet_recoil(objects: Dict[str, Any], n_ev: int) -> np.ndarray:
+    """Min |delta phi| between any jet and MET + leptons (= recoil_phi + pi), wrapped to [0, pi]; SENTINEL without jets or recoil."""
+    jets, rphi = objects.get('jets'), objects.get('recoil_phi')
+    if jets is None or rphi is None or len(jets) != n_ev:
+        return np.full(n_ev, SENTINEL, dtype=np.float32)
+    target = np.asarray(ak.to_numpy(rphi), dtype=np.float64) + np.pi
+    d = np.abs(jets.phi - target) % (2 * np.pi)
+    d = ak.where(d > np.pi, 2 * np.pi - d, d)
+    return np.asarray(ak.to_numpy(ak.fill_none(ak.min(d, axis=1), SENTINEL)), dtype=np.float32)
+
+# trigger paths already reported as missing (one warning per path and process)
+_WARNED_TRIGGERS: set = set()
 
 _SIGNAL_XSEC_JSON = Path(__file__).resolve().parent.parent / "data" / "cross-section" / "xsection_signal.json"
 
@@ -543,6 +559,7 @@ _SCALAR_BRANCHES: Dict[str, Any] = {
     'eta_Jet1Jet2': np.float32, 'phi_Jet1Jet2': np.float32,
     'M_Jet1Jet3': np.float32,
     'dPhi_jetMET': np.float32,
+    'dPhi_jetRecoil': np.float32,
     'del_plus': np.float32, 'del_minus': np.float32,
     'muon_lep1_pt': np.float32, 'muon_lep1_phi': np.float32, 'muon_lep1_eta': np.float32,
     'muon_lep2_pt': np.float32, 'muon_lep2_phi': np.float32, 'muon_lep2_eta': np.float32,
@@ -731,13 +748,19 @@ def compute_event_variables(
         _met_trig_paths  = config.get('triggers', {}).get('MET', [])
         _ele_trig_paths  = config.get('triggers', {}).get('EGamma', [])
         def _trig_decision(paths):
+            # OR of the configured paths. A path missing from the file (e.g. not in
+            # the menu of that era) is reported once; none present at all is an error,
+            # since the trigger would then silently fail every event.
             mask = np.zeros(n_ev, dtype=np.int32)
-            for p in paths:
-                if p in events.fields:
-                    try:
-                        mask = np.maximum(mask, ak.to_numpy(events[p]).astype(np.int32))
-                    except Exception:
-                        pass
+            present = [p for p in paths if p in events.fields]
+            missing = [p for p in paths if p not in events.fields and p not in _WARNED_TRIGGERS]
+            if missing:
+                _WARNED_TRIGGERS.update(missing)
+                logging.warning("Trigger paths not in the events (left out of the OR): %s", ", ".join(missing))
+            if paths and not present:
+                raise KeyError(f"None of the configured trigger paths is in the events: {paths}")
+            for p in present:
+                mask = np.maximum(mask, ak.to_numpy(events[p]).astype(np.int32))
             return mask
         out['pass_met_trigger'] = _trig_decision(_met_trig_paths)
         out['pass_ele_trigger'] = _trig_decision(_ele_trig_paths)
@@ -777,6 +800,8 @@ def compute_event_variables(
     # --- Composite jet + MET variables ---
     out.update(_jet_composite_variables(jet_lead, met_vars))
     out['dPhi_jetMET'] = _dphi_jet_met(objects, met_vars['MET_phi'])
+    # min DeltaPhi(jet, MET + leptons): the region cut DeltaPhi (regions.min_dphi_jet_recoil); = dPhi_jetMET in the SR
+    out['dPhi_jetRecoil'] = _dphi_jet_recoil(objects, n_ev)
 
     # --- Derived topological variables (same as dnn/feature_engineering.py) ---
     # SENTINEL-in -> SENTINEL-out: dPhiJet12 is SENTINEL whenever there's no

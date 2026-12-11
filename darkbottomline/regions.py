@@ -16,6 +16,51 @@ warnings.filterwarnings("ignore", message="invalid value encountered in sqrt",
                         category=RuntimeWarning)
 
 
+
+# Region cut keys of min DeltaPhi(jet, X): DeltaPhi (X = MET + leptons, the recoil), DeltaPhiRecoil (alias), DeltaPhiMET (X = MET).
+DPHI_CUT_KEYS = ("DeltaPhi", "DeltaPhiRecoil", "DeltaPhiMET")
+
+
+def _wrap_dphi(d):
+    d = np.abs(d) % (2 * np.pi)
+    return np.where(d > np.pi, 2 * np.pi - d, d) if not isinstance(d, ak.Array) else ak.where(d > np.pi, 2 * np.pi - d, d)
+
+
+def min_dphi_jet_recoil(events, objects: Optional[Dict[str, Any]] = None) -> np.ndarray:
+    """min DeltaPhi(jet, MET + leptons) per event, wrapped to [0, pi]; 0 for events without jets.
+
+    The SR min DeltaPhi(jet, MET) with the recoil in place of MET: in the lepton CRs MET + leptons plays the role of the SR MET; in
+    the SR (loose leptons vetoed) it equals min DeltaPhi(jet, MET). The recoil phi of the framework (objects recoil_phi, branch
+    RecoilPhi) is the hadronic recoil, -(MET + leptons), so MET + leptons points along recoil_phi + pi.
+    Sources, first found: branch dPhi_jetRecoil (event selection); all jets (objects jets, else the jagged jet_phi branch) with
+    recoil_phi / RecoilPhi; the three leading jets (Jet1-3Phi with Jet<i>Pt > 0), exact for regions with at most three jets."""
+    objects = objects or {}
+    fields = getattr(events, "fields", None) or list(events.keys())
+    n_ev = len(events)
+    if "dPhi_jetRecoil" in fields:
+        v = np.asarray(ak.to_numpy(ak.fill_none(ak.values_astype(ak.Array(events["dPhi_jetRecoil"]), float), 0.0)), dtype=float)
+        return np.where(v >= 0, v, 0.0)
+    rphi = objects.get("recoil_phi")
+    if rphi is None and "RecoilPhi" in fields:
+        rphi = events["RecoilPhi"]
+    if rphi is None:
+        raise KeyError("min DeltaPhi(jet, recoil) needs dPhi_jetRecoil or RecoilPhi (event selection), or recoil_phi (objects)")
+    target = np.asarray(ak.to_numpy(ak.values_astype(ak.Array(rphi), float)), dtype=float) + np.pi
+    jets = objects.get("jets")
+    jphi = jets.phi if jets is not None and len(jets) == n_ev else (events["jet_phi"] if "jet_phi" in fields else None)
+    if jphi is not None:
+        d = _wrap_dphi(ak.Array(jphi) - target)
+        return np.asarray(ak.to_numpy(ak.fill_none(ak.min(d, axis=1), 0.0)), dtype=float)
+    out = np.full(n_ev, np.inf)
+    for i in (1, 2, 3):
+        pt, ph = f"Jet{i}Pt", f"Jet{i}Phi"
+        if pt in fields and ph in fields:
+            p = np.asarray(ak.to_numpy(ak.Array(events[ph])), dtype=float)
+            ok = np.asarray(ak.to_numpy(ak.Array(events[pt])), dtype=float) > 0
+            out = np.where(ok, np.minimum(out, _wrap_dphi(p - target)), out)
+    return np.where(np.isfinite(out), out, 0.0)
+
+
 class Region:
     """
     Represents a single analysis region with its cuts and properties.
@@ -104,8 +149,7 @@ class Region:
                 _trig_label = "MET trigger" if self.trigger == "met" else "EGamma trigger"
                 cutflow[_trig_label] = int(ak.sum(mask))
             else:
-                logging.debug("Trigger branch %s not in events — skipping trigger cut for %s",
-                              _trig_branch, self.name)
+                raise KeyError(f"Region {self.name}: trigger branch {_trig_branch} not in the events")
 
         after_cuts = []
         for var, cut_info in self.parsed_cuts.items():
@@ -114,9 +158,7 @@ class Region:
 
             var_value = self._get_variable_value(events, objects, var)
             if var_value is None:
-                logging.warning(f"Variable {var} not found in region {self.name}, skipping cut")
-                cutflow[f"SKIPPED {var}"] = int(ak.sum(mask))
-                continue
+                raise KeyError(f"Region {self.name}: cut variable {var} not available in the events")
 
             if operator == ">":
                 cut_mask = var_value > value
@@ -131,9 +173,7 @@ class Region:
             elif operator == "!=":
                 cut_mask = var_value != value
             else:
-                logging.warning(f"Unknown operator {operator!r} for {var} in region {self.name}")
-                cutflow[f"SKIPPED {var}"] = int(ak.sum(mask))
-                continue
+                raise ValueError(f"Region {self.name}: unknown operator {operator!r} for {var}")
 
             mask = mask & ak.fill_none(cut_mask, False, axis=0)
             n_pass = int(ak.sum(mask))
@@ -226,15 +266,25 @@ class Region:
         except (Exception, BaseException):
             return np.zeros(n_ev, dtype=np.int64)
 
+    def _missing(self, var: str, what: str):
+        raise KeyError(f"Region {self.name}: cannot compute {var}: {what} not in the events or objects")
+
     def _get_variable_value(self, events: ak.Array, objects: Dict[str, Any], var: str) -> Optional[ak.Array]:
         """
-        Get variable value from events or objects.
+        Get variable value from events or objects. Raises KeyError when the inputs
+        of a variable are missing (never a silent zero, which would pass or fail a cut).
         """
         n_ev = len(events)
         # Special variables
         if var == "MET":
-            # Raw MET (no lepton correction) — used for W CR MET > 100
-            met_pt = next((events[v] for v in ("PuppiMET_pt", "PFMET_pt", "MET_pt") if v in events.fields), None)
+            # MET without the lepton correction — used for W CR MET > 100. Same MET as
+            # Recoil and mT: the Type-1 MET of build_objects, or the stored MET_pt
+            # branch (= that MET) in event-selected files.
+            if "met_pt" in objects:
+                return ak.fill_none(objects["met_pt"], 0.0)
+            met_pt = next((events[v] for v in ("MET_pt", "PuppiMET_pt", "PFMET_pt") if v in events.fields), None)
+            if met_pt is None:
+                self._missing(var, "MET_pt")
             return ak.fill_none(met_pt, 0.0)
         if var == "Recoil":
             # Global recoil = |-(MET_vec + sum pT(loose leptons))|, precomputed in build_objects
@@ -244,21 +294,21 @@ class Region:
             for _fname in ("Recoil", "recoil"):
                 if _fname in events.fields:
                     return ak.fill_none(events[_fname], 0.0)
-            return self._zeros_like_events(events, n_ev, dtype=float)
+            self._missing(var, "recoil")
         if var == "Nbjets":
             if "bjets" in objects:
                 return self._safe_num_axis1(objects["bjets"], n_ev)
             # Flat-branch fallback: n_bjets scalar per event
             if "n_bjets" in events.fields:
                 return events["n_bjets"]
-            return ak.Array(np.zeros(n_ev, dtype=np.int64))
+            self._missing(var, "n_bjets")
         if var == "Njets":
             if "jets" in objects:
                 return self._safe_num_axis1(objects["jets"], n_ev)
             for _fname in ("njets", "n_jets"):
                 if _fname in events.fields:
                     return events[_fname]
-            return ak.Array(np.zeros(n_ev, dtype=np.int64))
+            self._missing(var, "njets")
         if var == "NjetsMin":
             # Lower bound on jet multiplicity — same variable as Njets, distinct key for clarity
             if "jets" in objects:
@@ -266,25 +316,24 @@ class Region:
             for _fname in ("njets", "n_jets"):
                 if _fname in events.fields:
                     return events[_fname]
-            return ak.Array(np.zeros(n_ev, dtype=np.int64))
+            self._missing(var, "njets")
         if var == "Bjet1bAnyCond":
             # Nbjets==1 and that b-jet is the pT-leading or the subleading jet (Bjet1bCond needs the leading one)
             if all(f in events.fields for f in ("n_bjets", "is_lead_bjet", "is_sublead_bjet")):
                 flag = (events["n_bjets"] == 1) & ((events["is_lead_bjet"] == 1) | (events["is_sublead_bjet"] == 1))
                 return ak.values_astype(flag, np.int64)
-            jets = objects.get("jets", ak.Array([]))
-            if len(ak.flatten(jets)) == 0 or "btag_score" not in objects:
+            if "jets" not in objects or "btag_score" not in objects:
+                self._missing(var, "n_bjets/is_lead_bjet/is_sublead_bjet or jets with btag_score")
+            jets = objects["jets"]
+            if len(ak.flatten(jets)) == 0:
                 return ak.Array(np.zeros(n_ev, dtype=np.int64))
-            try:
-                wp = objects["btag_score"]
-                def _pos_b(idx):
-                    b = ak.pad_none(jets.btagScore, idx + 1, clip=True)[:, idx]
-                    return ak.fill_none(b, SENTINEL) > wp
-                nb = self._safe_num_axis1(objects.get("bjets", ak.Array([])), n_ev)
-                flag = (nb == 1) & (_pos_b(0) | _pos_b(1))
-                return ak.values_astype(ak.fill_none(flag, False, axis=0), np.int64)
-            except (Exception, BaseException):
-                return ak.Array(np.zeros(n_ev, dtype=np.int64))
+            wp = objects["btag_score"]
+            def _pos_b(idx):
+                b = ak.pad_none(jets.btagScore, idx + 1, clip=True)[:, idx]
+                return ak.fill_none(b, SENTINEL) > wp
+            nb = self._safe_num_axis1(objects.get("bjets", ak.Array([])), n_ev)
+            flag = (nb == 1) & (_pos_b(0) | _pos_b(1))
+            return ak.values_astype(ak.fill_none(flag, False, axis=0), np.int64)
         if var in ("LeadingBjet", "SubleadingBjet", "Bjet1bCond", "Bjet2bCond"):
             # Positional b-tag flags. LeadingBjet/SubleadingBjet: is the pt-leading
             # (subleading) jet b-tagged. Bjet1bCond/Bjet2bCond: composite category
@@ -299,36 +348,37 @@ class Region:
             # Flat-branch path (EVENTSELECTION.root): use precomputed int flag.
             if _flat in events.fields:
                 return ak.values_astype(events[_flat], np.int64)
-            # Objects path: recompute from jet btagScore vs WP.
-            jets = objects.get("jets", ak.Array([]))
-            if len(ak.flatten(jets)) == 0 or "btag_score" not in objects:
+            # Objects path: recompute from jet btagScore vs WP (jets are pT ordered, build_objects).
+            if "jets" not in objects or "btag_score" not in objects:
+                self._missing(var, f"{_flat} or jets with btag_score")
+            jets = objects["jets"]
+            if len(ak.flatten(jets)) == 0:
                 return ak.Array(np.zeros(n_ev, dtype=np.int64))
-            try:
-                wp = objects["btag_score"]
-                def _pos_b(idx):
-                    b = ak.pad_none(jets.btagScore, idx + 1, clip=True)[:, idx]
-                    return ak.fill_none(b, SENTINEL) > wp
-                if var == "LeadingBjet":
-                    flag = _pos_b(0)
-                elif var == "SubleadingBjet":
-                    flag = _pos_b(1)
+            wp = objects["btag_score"]
+            def _pos_b(idx):
+                b = ak.pad_none(jets.btagScore, idx + 1, clip=True)[:, idx]
+                return ak.fill_none(b, SENTINEL) > wp
+            if var == "LeadingBjet":
+                flag = _pos_b(0)
+            elif var == "SubleadingBjet":
+                flag = _pos_b(1)
+            else:
+                nb = self._safe_num_axis1(objects.get("bjets", ak.Array([])), n_ev)
+                if var == "Bjet1bCond":
+                    flag = (nb == 1) & _pos_b(0)
                 else:
-                    nb = self._safe_num_axis1(objects.get("bjets", ak.Array([])), n_ev)
-                    if var == "Bjet1bCond":
-                        flag = (nb == 1) & _pos_b(0)
-                    else:
-                        flag = (nb == 2) & _pos_b(0) & _pos_b(1)
-                return ak.values_astype(ak.fill_none(flag, False, axis=0), np.int64)
-            except (Exception, BaseException):
-                return ak.Array(np.zeros(n_ev, dtype=np.int64))
+                    flag = (nb == 2) & _pos_b(0) & _pos_b(1)
+            return ak.values_astype(ak.fill_none(flag, False, axis=0), np.int64)
         if var == "Jet1Pt":
-            jets = objects.get("jets", ak.Array([]))
+            if "jets" not in objects:
+                for _fname in ("Jet1Pt", "jet1_pt"):
+                    if _fname in events.fields:
+                        return ak.fill_none(events[_fname], 0.0)
+                self._missing(var, "jets")
+            jets = objects["jets"]
             if len(ak.flatten(jets)) == 0:
                 return self._zeros_like_events(events, n_ev, dtype=float)
-            try:
-                return ak.fill_none(ak.max(jets.pt, axis=1), 0.0, axis=0)
-            except (Exception, BaseException):
-                return self._zeros_like_events(events, n_ev, dtype=float)
+            return ak.fill_none(ak.max(jets.pt, axis=1), 0.0, axis=0)
         if var == "Nleptons":
             if "tight_muons" in objects or "tight_electrons" in objects or "tight_taus" in objects:
                 n_muons = self._safe_num_axis1(objects.get("tight_muons", ak.Array([])), n_ev)
@@ -336,79 +386,76 @@ class Region:
                 n_taus = self._safe_num_axis1(objects.get("tight_taus", ak.Array([])), n_ev)
                 return n_muons + n_electrons + n_taus
             # Flat-branch fallback
-            _nm = events["n_muons"] if "n_muons" in events.fields else ak.Array(np.zeros(n_ev, dtype=np.int64))
-            _ne = events["n_electrons"] if "n_electrons" in events.fields else ak.Array(np.zeros(n_ev, dtype=np.int64))
-            _nt = events["n_taus"] if "n_taus" in events.fields else ak.Array(np.zeros(n_ev, dtype=np.int64))
-            return _nm + _ne + _nt
+            if not all(f in events.fields for f in ("n_muons", "n_electrons", "n_taus")):
+                self._missing(var, "n_muons/n_electrons/n_taus")
+            return events["n_muons"] + events["n_electrons"] + events["n_taus"]
         if var == "Nmuons":
             if "tight_muons" in objects:
                 return self._safe_num_axis1(objects["tight_muons"], n_ev)
             if "n_muons" in events.fields:
                 return events["n_muons"]
-            return ak.Array(np.zeros(n_ev, dtype=np.int64))
+            self._missing(var, "n_muons")
         if var == "Nelectrons":
             if "tight_electrons" in objects:
                 return self._safe_num_axis1(objects["tight_electrons"], n_ev)
             if "n_electrons" in events.fields:
                 return events["n_electrons"]
-            return ak.Array(np.zeros(n_ev, dtype=np.int64))
+            self._missing(var, "n_electrons")
         if var == "NmuonsTight":
             # W/Top CR signal lepton: tight ID + pt>pt_min (Run 2: tightId && pt>30)
             if "tight_muons" in objects:
                 return self._safe_num_axis1(objects["tight_muons"], n_ev)
             if "n_tight_muons" in events.fields:
                 return events["n_tight_muons"]
-            return ak.Array(np.zeros(n_ev, dtype=np.int64))
+            self._missing(var, "n_tight_muons")
         if var == "NelectronsTight":
             if "tight_electrons" in objects:
                 return self._safe_num_axis1(objects["tight_electrons"], n_ev)
             if "n_tight_electrons" in events.fields:
                 return events["n_tight_electrons"]
-            return ak.Array(np.zeros(n_ev, dtype=np.int64))
+            self._missing(var, "n_tight_electrons")
         if var == "NmuonsZ":
             if "n_z_muons" in objects:
                 return objects["n_z_muons"]
             # Flat-branch from EVENTSELECTION.root (written by variables.py)
             if "n_z_muons" in events.fields:
                 return events["n_z_muons"]
-            # Last resort: tight muon count (wrong for Z CR but better than zero)
-            if "n_muons" in events.fields:
-                return events["n_muons"]
-            return self._zeros_like_events(events, n_ev, dtype=int)
+            self._missing(var, "n_z_muons")
         if var == "NelectronsZ":
             if "n_z_electrons" in objects:
                 return objects["n_z_electrons"]
             # Flat-branch from EVENTSELECTION.root (written by variables.py)
             if "n_z_electrons" in events.fields:
                 return events["n_z_electrons"]
-            # Last resort: tight electron count (wrong for Z CR but better than zero)
-            if "n_electrons" in events.fields:
-                return events["n_electrons"]
-            return self._zeros_like_events(events, n_ev, dtype=int)
+            self._missing(var, "n_z_electrons")
         if var == "Ntaus":
             if "tight_taus" in objects:
                 return self._safe_num_axis1(objects["tight_taus"], n_ev)
             if "n_taus" in events.fields:
                 return events["n_taus"]
-            return ak.Array(np.zeros(n_ev, dtype=np.int64))
+            self._missing(var, "n_taus")
         if var == "NAdditionalJets":
             if "jets" in objects or "bjets" in objects:
                 n_jets = self._safe_num_axis1(objects.get("jets", ak.Array([])), n_ev)
                 n_bjets = self._safe_num_axis1(objects.get("bjets", ak.Array([])), n_ev)
                 return n_jets - n_bjets
             # Flat-branch fallback
-            _nj = events["njets"] if "njets" in events.fields else (
-                events["n_jets"] if "n_jets" in events.fields else ak.Array(np.zeros(n_ev, dtype=np.int64)))
-            _nb = events["n_bjets"] if "n_bjets" in events.fields else ak.Array(np.zeros(n_ev, dtype=np.int64))
-            return _nj - _nb
+            _nj = next((events[f] for f in ("njets", "n_jets") if f in events.fields), None)
+            if _nj is None or "n_bjets" not in events.fields:
+                self._missing(var, "njets/n_bjets")
+            return _nj - events["n_bjets"]
         if var in ("MT", "MTMin", "MTMax"):
             # MTMin/MTMax: aliases so a region can cut mT on both sides (YAML
             # cut keys are unique), same pattern as MllMin/MllMax.
-            # Flat-branch fallback — event-selected files store precomputed mt
+            # Flat-branch path (event-selected files): the stored mt (Type-1 MET since 11.12.2026; event
+            # selections before that used the NanoAOD PuppiMET for mt and must be rerun)
             if "tight_muons" not in objects and "tight_electrons" not in objects:
                 for _fname in ("mt", "MT", "w_mt"):
                     if _fname in events.fields:
                         return ak.fill_none(events[_fname], 0.0)
+                self._missing(var, "mt")
+            if "mt_mu" not in objects or "mt_el" not in objects:
+                self._missing(var, "mt_mu/mt_el")
             # Transverse mass: precomputed in build_objects (mt_mu / mt_el)
             n_tight_mu = self._safe_num_axis1(objects.get("tight_muons"), n_ev)
             n_tight_el = self._safe_num_axis1(objects.get("tight_electrons"), n_ev)
@@ -422,6 +469,7 @@ class Region:
                 for _fname in ("mll", "Mll", "z_mass"):
                     if _fname in events.fields:
                         return ak.fill_none(ak.values_astype(events[_fname], float), 0.0)
+                self._missing(var, "mll")
             # Z candidate mass: muon pair if NmuonsZ==2 else electron pair if NelectronsZ==2
             n_z_mu = objects.get("n_z_muons", self._zeros_like_events(events, n_ev, dtype=int))
             n_z_el = objects.get("n_z_electrons", self._zeros_like_events(events, n_ev, dtype=int))
@@ -453,14 +501,22 @@ class Region:
                     return ak.fill_none(zpt, 0.0, axis=0)
                 except (Exception, BaseException):
                     return np.zeros(n_ev, dtype=np.float64)
-            return np.zeros(n_ev, dtype=np.float64)
-        if var == "DeltaPhi":
-            # Flat-branch path (reading EVENTSELECTION.root): min DeltaPhi(jet, MET) as computed in the event selection
-            # (Type-1 MET phi, wrapped to [0, pi]).
+            self._missing(var, "Zpt")
+        if var in ("DeltaPhi", "DeltaPhiRecoil"):
+            # min DeltaPhi(jet, MET + leptons), the SR cut in the CR frame (= min DeltaPhi(jet, MET) in the SR): see min_dphi_jet_recoil
+            return min_dphi_jet_recoil(events, objects)
+        if var == "DeltaPhiMET":
+            # Flat-branch path (reading EVENTSELECTION.root): min DeltaPhi(jet, MET) from all jets (jet_phi) and MET_phi; the stored
+            # dPhi_jetMET of event selections before 10.12.2026 is wrong (wrapped after the minimum, see variables._dphi_jet_met).
+            if "jet_phi" in events.fields and "MET_phi" in events.fields:
+                d = _wrap_dphi(ak.Array(events["jet_phi"]) - np.asarray(ak.to_numpy(events["MET_phi"]), dtype=float))
+                return np.asarray(ak.to_numpy(ak.fill_none(ak.min(d, axis=1), 0.0)), dtype=float)
             if "dPhi_jetMET" in events.fields:
                 return ak.fill_none(ak.values_astype(events["dPhi_jetMET"], float), 0.0)
-            jets = objects.get("jets", ak.Array([]))
-            met_phi = next((events[v] for v in ("PuppiMET_phi", "PFMET_phi", "MET_phi") if v in events.fields), None)
+            if "jets" not in objects or "met_phi" not in objects:
+                self._missing(var, "jet_phi + MET_phi, dPhi_jetMET or jets + met_phi")
+            jets = objects["jets"]
+            met_phi = objects["met_phi"]
 
             # Check if jets array is empty or has no structure
             if len(ak.flatten(jets)) == 0 or len(jets) == 0:
@@ -470,9 +526,7 @@ class Region:
                 n_jets_per_event = self._safe_num_axis1(jets, n_ev)
                 has_jets = np.any(np.asarray(n_jets_per_event) > 0)
                 if has_jets:
-                    jet_phi = jets.phi
-                    dphi = np.abs(jet_phi - met_phi)
-                    delta_phi = ak.min(np.where(dphi > np.pi, 2 * np.pi - dphi, dphi), axis=1)
+                    delta_phi = ak.min(_wrap_dphi(jets.phi - met_phi), axis=1)
                     return ak.fill_none(delta_phi, 0.0, axis=0)
             except (Exception, BaseException):
                 pass
@@ -510,7 +564,7 @@ class Region:
                     return ak.fill_none(getattr(obj_data, var), 0, axis=0)
                 except Exception:
                     return getattr(obj_data, var)
-        return self._zeros_like_events(events, n_ev, dtype=float)
+        self._missing(var, var)
 
 
 class RegionManager:
