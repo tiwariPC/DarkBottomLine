@@ -196,6 +196,7 @@ btagging:
    score_loose: 0.0246       # UParT Loose WP (BTV POG Summer24)
    score: 0.1272            # UParT Medium WP (BTV POG Summer24)
    score_tight: 0.4648       # UParT Tight WP (BTV POG Summer24)
+   score_xtight: 0.6298      # UParT XTight WP (BTV POG Summer24); efficiency maps xtwp, sf_wp "XT"
    # B-tag SF (correctionlib). sf_type: "shape" (continuous, discr-based)
    # or "fixed_wp" (per-WP, needs sf_wp). Correction names built from sf_name:
    #   shape    -> {sf_name}_shape

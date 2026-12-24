@@ -19,7 +19,7 @@ import numpy as np
 import uproot
 
 FLAVORS = ("b", "c", "light")
-WORKING_POINTS = ("lwp", "mwp", "twp")
+WORKING_POINTS = ("lwp", "mwp", "twp", "xtwp")   # xtwp since 2026-12-23 (slims made before have no XT: re-slim)
 
 # Must match scripts/btag/btag_efficiency_slimmer.py's ETA_EDGES/PT_EDGES exactly
 # (6 signed-eta bins as the Run2 production maps, BTV recommended pT bins).

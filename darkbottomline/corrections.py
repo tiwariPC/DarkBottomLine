@@ -915,8 +915,12 @@ class CorrectionManager:
     # sf_wp letter (config.btagging.sf_wp) -> efficiency-map histogram suffix
     # (scripts/btag/btag_efficiency_slimmer.py's WORKING_POINTS: lwp/mwp/twp) and
     # -> the config.btagging discriminant-threshold key for that same WP.
-    _EFF_MAP_WP_SUFFIX = {"L": "lwp", "M": "mwp", "T": "twp"}
-    _WP_SCORE_KEY = {"L": "score_loose", "M": "score", "T": "score_tight"}
+    _EFF_MAP_WP_SUFFIX = {"L": "lwp", "M": "mwp", "T": "twp", "XT": "xtwp", "XXT": "xxtwp"}
+    _WP_SCORE_KEY = {"L": "score_loose", "M": "score", "T": "score_tight", "XT": "score_xtight", "XXT": "score_xxtight"}
+    # Maps every efficiency file must have; the XT/XXT maps are optional (loaded when present; using sf_wp XT/XXT with a
+    # file without them fails at the lookup).
+    _EFF_MAP_REQUIRED = ("lwp", "mwp", "twp")
+    _EFF_MAP_OPTIONAL = ("xtwp", "xxtwp")
 
     def _load_btag_efficiency_maps(self) -> Optional[Dict[str, Any]]:
         """
@@ -943,8 +947,11 @@ class CorrectionManager:
         with uproot.open(path_to_open) as f:
             for flavor in ("b", "c", "light"):
                 maps[flavor] = {}
-                for wp_suffix in ("lwp", "mwp", "twp"):
-                    hist = f[f"hist_{flavor}_efficiency_{wp_suffix}"]
+                for wp_suffix in self._EFF_MAP_REQUIRED + self._EFF_MAP_OPTIONAL:
+                    name = f"hist_{flavor}_efficiency_{wp_suffix}"
+                    if wp_suffix in self._EFF_MAP_OPTIONAL and name not in f:
+                        continue
+                    hist = f[name]
                     eff = hist.values()
                     eta_edges = hist.axis(0).edges()
                     pt_edges = hist.axis(1).edges()
@@ -952,7 +959,7 @@ class CorrectionManager:
             # Per-process-group maps (hist_<flavor>_efficiency_<wp>__<group>, written by btag_efficiency_maker.py when the
             # slimmer inputs carry process groups). Optional: files without them only have the inclusive maps above.
             group_maps: Dict[str, Dict[str, Any]] = {}
-            pattern = re.compile(r"^hist_(b|c|light)_efficiency_(lwp|mwp|twp)__(.+?)(?:;\d+)?$")
+            pattern = re.compile(r"^hist_(b|c|light)_efficiency_(lwp|mwp|twp|xtwp|xxtwp)__(.+?)(?:;\d+)?$")
             for key in f.keys():
                 m = pattern.match(key)
                 if not m:
@@ -964,7 +971,7 @@ class CorrectionManager:
         self._btag_efficiency_maps = maps
         self._btag_efficiency_group_maps = {
             g: gm for g, gm in group_maps.items()
-            if all(fl in gm and all(w in gm[fl] for w in ("lwp", "mwp", "twp")) for fl in ("b", "c", "light"))}
+            if all(fl in gm and all(w in gm[fl] for w in self._EFF_MAP_REQUIRED) for fl in ("b", "c", "light"))}
         logging.debug(f"Loaded b-tag efficiency maps from {path_to_open} "
                       f"(process groups: {sorted(self._btag_efficiency_group_maps)})")
         return self._btag_efficiency_maps

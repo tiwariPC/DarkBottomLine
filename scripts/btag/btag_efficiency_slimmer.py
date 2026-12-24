@@ -71,7 +71,8 @@ PT_EDGES = np.array([20., 30., 50., 70., 100., 140., 200., 300., 600., 1000.])
 FLAVOR_LABELS = {5: "b", 4: "c", 0: "light"}
 
 # config key -> output-histogram-name suffix, one per b-tag working point.
-WORKING_POINTS = {"score_loose": "lwp", "score": "mwp", "score_tight": "twp"}
+# XT (score_xtight) since 2026-12-23: the maps feed sf_wp "XT" (CorrectionManager._EFF_MAP_WP_SUFFIX).
+WORKING_POINTS = {"score_loose": "lwp", "score": "mwp", "score_tight": "twp", "score_xtight": "xtwp"}
 
 
 # ---------------------------------------------------------------------------
@@ -269,8 +270,8 @@ def iterate_events(tfile: "uproot.ReadOnlyDirectory", max_events, selection: str
 
 def fill_slimmer_histograms(events: ak.Array, config: Dict[str, Any], selection: str = "loose",
                             corrections: Any = None) -> Dict[str, np.ndarray]:
-    """Build the 21 (eta, pt) 2D COUNT histograms (per flavor b/c/light: 1
-    denominator + pass/fail x 3 working points L/M/T) as plain numpy arrays,
+    """Build the 27 (eta, pt) 2D COUNT histograms (per flavor b/c/light: 1
+    denominator + pass/fail x 4 working points L/M/T/XT) as plain numpy arrays,
     from one file's worth of preselected+cleaned jets.
     Additive counts only — no division into an efficiency ratio (see module
     docstring: that's a separate stage-2 step, run once after hadd-ing every
