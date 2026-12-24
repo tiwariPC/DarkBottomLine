@@ -830,6 +830,10 @@ class CombineDatacardWriter:
                         combine_sys_name = self._resolve_systematic_name(sys_name, sys_config, year)
                         out_key = f"{datacard_name}_{combine_sys_name}{out_direction}"
                         syst_values = np.clip(syst_values.astype(float), ZERO_FLOOR, None)
+                        # A bin without nominal events (at the floor) has no relative shift: it stays empty in
+                        # the variation. Combine extrapolates the ratio to the nominal exponentially: 1e-6 ->
+                        # 0.4 events at 1 sigma would be 1e8 events at 2.5 sigma, a wall for that nuisance.
+                        syst_values = np.where(values <= ZERO_FLOOR, values, syst_values)
                         syst_values = self._clean_shape_variation(
                             syst_values, values, clean_var, clean_cfg, clean_stats)
                         f[out_key] = (syst_values, edges.astype(float))

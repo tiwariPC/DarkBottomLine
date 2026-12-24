@@ -856,6 +856,27 @@ class TestCombineDatacardWriter:
         assert ttbar_values[0] < 1e-3  # floored, not a real yield
         assert ttbar_values[1] == 5.0  # untouched — already nonzero
 
+    def test_write_shapes_empty_nominal_bin_stays_empty_in_variation(self, minimal_combine_config, tmp_path):
+        """A bin without nominal events but with events in a variation (jet energy scale moves an event in) has no
+        relative shift. Written as is, Combine extrapolates 1e-6 -> 0.4 events at 1 sigma to 1e8 events at 2.5 sigma."""
+        region_root_dir = tmp_path / "region_root"
+        hists = {"DYto2LJets": [1.0, 2.0, 1.5], "TotalBkg": [1.0, 7.0, 1.6], "sig_MH3_600_MH4_150_Mchi_1": [0.5, 1.0, 0.8]}
+        _write_region_histogram(region_root_dir / "hist_1b_SR_Recoil_log.root", {"ttbar": [0.0, 5.0, -0.1], **hists})
+        for direction in ("UP", "DOWN"):
+            _write_region_histogram(region_root_dir / f"hist_1b_SR_Recoil_weight_btag{direction}_log.root",
+                                    {"ttbar": [0.4, 5.5, 0.3], **hists})
+        shapes_file = CombineDatacardWriter(minimal_combine_config).write_shapes(
+            str(region_root_dir), str(tmp_path / "out"), "1b", "SR", "Recoil",
+            mass_point="MH3_600_MH4_150_Mchi_1", blind=True,
+        )
+        with uproot.open(shapes_file) as f:
+            nominal = f["ttbar"].values()
+            varied = {k.split(";")[0]: f[k].values() for k in f.keys() if k.startswith("ttbar_")}
+        assert len(varied) == 2
+        for values in varied.values():
+            assert values[0] == nominal[0] and values[2] == nominal[2]
+            assert values[1] == 5.5
+
     def test_write_shapes_blind_uses_totalbkg_as_data_obs(self, minimal_combine_config,
                                                             region_root_dir, tmp_path):
         writer = CombineDatacardWriter(minimal_combine_config)

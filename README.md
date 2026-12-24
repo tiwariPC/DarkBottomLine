@@ -538,6 +538,9 @@ With `datacard.shape_cleaning.enabled: true` the shapes are cleaned when written
 to `max_rel_shift` (0.5) × nominal. Well-populated bins are untouched (zero bins changed for 2024/2025), so with a full-size MC sample the
 option does nothing. It is off by default; the number of changed bins is logged for every shapes file.
 
+Independent of this option, a bin without nominal events stays empty in every variation: Combine extrapolates the ratio to the nominal
+exponentially, so 0 → 0.4 events at 1σ would become about 10⁸ events at 2.5σ and act as a wall for that nuisance.
+
 ## Data-driven QCD (`estimate-qcd`)
 
 QCD is estimated from data by extrapolating in min Δφ(jet, MET) (Run2 bbDM treatment). For each region of
