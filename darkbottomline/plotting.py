@@ -353,6 +353,11 @@ _REGION_LABELS: Dict[str, str] = {
     "1b:CR_Zee":      r"Z(ee) CR, 1b",
     "2b:CR_Zmumu":    r"Z($\mu\mu$) CR, 2b",
     "2b:CR_Zee":      r"Z(ee) CR, 2b",
+    # b-tagged Z CRs (optional, next to the Z CRs above)
+    "1b:CR_ZmumuTag": r"Z($\mu\mu$) CR, b-tagged, 1b",
+    "1b:CR_ZeeTag":   r"Z(ee) CR, b-tagged, 1b",
+    "2b:CR_ZmumuTag": r"Z($\mu\mu$) CR, b-tagged, 2b",
+    "2b:CR_ZeeTag":   r"Z(ee) CR, b-tagged, 2b",
     # Z CRs named by jet multiplicity (no b-tag requirement): 2j = Njets<=2, 3j = 2<=Njets<=3
     "2j:CR_Zmumu":    r"Z($\mu\mu$) CR, 2j",
     "2j:CR_Zee":      r"Z(ee) CR, 2j",

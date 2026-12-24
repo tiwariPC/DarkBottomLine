@@ -462,8 +462,9 @@ class CombineDatacardWriter:
                 if is_sr else rate_config.get("processes", [])
             rate_value = rate_config.get("value", 1.0)
             rate_range = rate_config.get("range", [0.05, 1.95])
-            # per year and per bin, as Run 2 (ratewjets_1b_2016_bin1): independent normalisations per era
-            full_rate_name = rate_name if year is None else f"{rate_name}_{year}"
+            # per year and per bin, as Run 2 (ratewjets_1b_2016_bin1): independent normalisations per era; an entry with
+            # share_years: true has one parameter per bin common to the eras (same name in every era's card)
+            full_rate_name = rate_name if year is None or rate_config.get("share_years", False) else f"{rate_name}_{year}"
             if bin_index is not None:
                 full_rate_name = f"{full_rate_name}_bin{bin_index}"
             lines.append(

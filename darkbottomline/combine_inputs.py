@@ -99,9 +99,11 @@ def region_dir_from_role(region_role: str) -> str:
 # merge_emu (cli.py) and make_datacard's Wlnu/Zll region_dir_override lookup —
 # both must agree on this mapping or make-datacard silently reads the wrong
 # (unmerged, stale, or missing) histogram directory.
+# CR_ZmumuTag / CR_ZeeTag: optional b-tagged Z(ll) CRs next to CR_Zmumu / CR_Zee (used when a regions file and the combine
+# config's control_regions define them).
 EMU_PAIRS = {
-    "1b": [("CR_Wmunu", "CR_Wenu", "Wlnu"), ("CR_Zmumu", "CR_Zee", "Zll")],
-    "2b": [("CR_Topmunu", "CR_Topenu", "Topl"), ("CR_Zmumu", "CR_Zee", "Zll")],
+    "1b": [("CR_Wmunu", "CR_Wenu", "Wlnu"), ("CR_Zmumu", "CR_Zee", "Zll"), ("CR_ZmumuTag", "CR_ZeeTag", "ZllTag")],
+    "2b": [("CR_Topmunu", "CR_Topenu", "Topl"), ("CR_Zmumu", "CR_Zee", "Zll"), ("CR_ZmumuTag", "CR_ZeeTag", "ZllTag")],
 }
 
 

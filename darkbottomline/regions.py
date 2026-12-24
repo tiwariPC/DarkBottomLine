@@ -330,6 +330,12 @@ class Region:
                 if _fname in events.fields:
                     return events[_fname]
             self._missing(var, "njets")
+        if var == "EventParity":
+            # event number modulo 2 (0 even, 1 odd): divides a selection into two halves without common events, the same way
+            # in data and MC (e.g. the untagged Z(ll) events of 2 jets, which pass the jet cuts of both categories)
+            if "event" not in events.fields:
+                self._missing(var, "event")
+            return ak.values_astype(events["event"], np.int64) % 2
         if var == "Bjet1bAnyCond":
             # Nbjets==1 and that b-jet is the pT-leading or the subleading jet (Bjet1bCond needs the leading one)
             if all(f in events.fields for f in ("n_bjets", "is_lead_bjet", "is_sublead_bjet")):

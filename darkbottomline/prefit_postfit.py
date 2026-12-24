@@ -24,9 +24,10 @@ PROCESS_LABEL = {
     "diboson": "WW/WZ/ZZ", "zjets": "Z(#nu#bar{#nu})+jets", "dyjets": "Z(ll)+jets", "wjets": "W(l#nu)+jets",
     "ttbar": "t#bar{t}", "singletop": "Single t", "smhiggs": "SM Higgs", "qcd": "QCD",
 }
-REGION_ORDER = ["SR", "Zll", "Zmumu", "Zee", "Wlnu", "Wmunu", "Wenu", "Topl", "Topmunu", "Topenu"]
+REGION_ORDER = ["SR", "ZllTag", "ZmumuTag", "ZeeTag", "Zll", "Zmumu", "Zee", "Wlnu", "Wmunu", "Wenu", "Topl", "Topmunu", "Topenu"]
 REGION_LABEL = {
     "SR": "SR", "Zll": "Z(#font[32]{ll}) CR", "Zmumu": "Z(#mu#mu) CR", "Zee": "Z(ee) CR",
+    "ZllTag": "Z(#font[32]{ll})+b CR", "ZmumuTag": "Z(#mu#mu)+b CR", "ZeeTag": "Z(ee)+b CR",
     "Wlnu": "W(#font[32]{l}#nu) CR", "Wmunu": "W(#mu#nu) CR", "Wenu": "W(e#nu) CR",
     "Topl": "t#bar{t}(#font[32]{l}#nu) CR", "Topmunu": "t#bar{t}(#mu#nu) CR", "Topenu": "t#bar{t}(e#nu) CR",
 }

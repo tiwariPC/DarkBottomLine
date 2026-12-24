@@ -2858,14 +2858,17 @@ def merge_emu(args):
                                       syst_suffixes=syst_suffixes)
 
         merged_roles = set()
+        control_regions = combine_config["regions"][category]["control_regions"]
         for mu_role, e_role, merged_dir in EMU_PAIRS.get(category, []):
+            if mu_role not in control_regions and e_role not in control_regions:
+                continue            # pair not used by this config (e.g. the optional b-tagged Z CRs)
             merge_emu_histograms(args.input, args.output, category, variable,
                                   mu_role, e_role, merged_dir,
                                   syst_suffixes=syst_suffixes)
             merged_roles.add(mu_role)
             merged_roles.add(e_role)
 
-        for region_role in combine_config["regions"][category]["control_regions"]:
+        for region_role in control_regions:
             if region_role not in merged_roles:
                 passthrough_region_histogram(args.input, args.output, category,
                                               region_dir_from_role(region_role), variable,

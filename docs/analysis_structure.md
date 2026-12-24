@@ -69,6 +69,7 @@ Cut keys used in `regions.yaml`:
 | `Bjet1bCond` | exactly one b-tagged jet and the leading jet is the b-tagged one |
 | `Bjet2bCond` | exactly two b-tagged jets, which are the leading and sub-leading jets |
 | `LeadingBjet`, `SubleadingBjet` | the leading / sub-leading jet is b-tagged |
+| `EventParity` | event number modulo 2 (0 even, 1 odd): divides a selection into two halves without common events, the same way in data and MC |
 | `Njets`, `NjetsMin` | upper and lower bound on the jet multiplicity (YAML keys are unique, so two keys) |
 | `NAdditionalJets` | `n_jets − n_bjets`, i.e. the number of non-b-tagged jets (so `== 0` means every jet is b-tagged) |
 | `Nmuons`, `Nelectrons`, `NmuonsTight`, `NelectronsTight` | loose / tight lepton counts |
@@ -83,7 +84,8 @@ and 67% of the 2b-type Z regions. In a combined 1b+2b fit with separate per-bin 
 parameters, those events enter two channels and the statistical errors of the two Z
 normalisations are correlated (about 0.58 per Recoil bin) while the fit treats them as
 independent. Options: make the Z regions orthogonal by b-tag count (copy the SR's
-`Bjet1bCond` / `Bjet2bCond`), assign `Njets == 2` to one category only, or use one shared Z region.
+`Bjet1bCond` / `Bjet2bCond`), assign `Njets == 2` to one category only, use one shared Z region, or divide the
+events between the two categories by event number (`EventParity`).
 
 ### Region variants
 

@@ -314,6 +314,8 @@ datacard:
   # wjets_1b_Wmunu and wjets_1b_Wenu made SR's datacard carry both
   # simultaneously even when combine_emu: true had already merged them into
   # one Wlnu CR — double-applying the correction).
+  # `share_years: true` on an entry: one parameter per bin common to the eras instead of one per era and bin (to be combined
+  # with a per-year lnN on the same process if the years may differ).
   rate_parameters:
     wjets_1b_Wmunu:   {type: "rateParam", regions: ["1b:CR_Wmunu"],   processes: ["wjets"], value: 1.0, range: [0.05, 1.95]}
     wjets_1b_Wenu:    {type: "rateParam", regions: ["1b:CR_Wenu"],    processes: ["wjets"], value: 1.0, range: [0.05, 1.95]}
@@ -532,7 +534,7 @@ advanced:
           args: ["-M", "FitDiagnostics", "{workspace}", "-n", "_CRonly",
                   "--saveShapes", "--saveWithUncertainties", "--rMin", "-20", "--rMax", "20",
                   "--setParameters", "{mask_sr_on}",
-                  "--setParameterRanges", "rgx{{(wjets|zjets|ttbar)_.*_[0-9]+_bin[0-9]+}}=0.05,3",
+                  "--setParameterRanges", "rgx{{(wjets|zjets|ttbar)_.*_bin[0-9]+}}=0.05,3",
                   "--X-rtd", "MINIMIZER_analytic",
                   "--cminFallbackAlgo", "Minuit2,0:1.0",
                   "--cminDefaultMinimizerStrategy", "0"]
@@ -542,7 +544,7 @@ advanced:
           args: ["-M", "FitDiagnostics", "{workspace}", "-n", "_AsimovT0",
                   "--saveShapes", "--saveWithUncertainties", "--rMin", "-20", "--rMax", "20",
                   "-t", "-1", "--expectSignal", "0",
-                  "--setParameterRanges", "rgx{{(wjets|zjets|ttbar)_.*_[0-9]+_bin[0-9]+}}=0.05,3",
+                  "--setParameterRanges", "rgx{{(wjets|zjets|ttbar)_.*_bin[0-9]+}}=0.05,3",
                   "--cminDefaultMinimizerStrategy", "0"]
     # PullsSbT0 / PullsSbT1 are commented out. They differ only in --expectSignal (0 / 1), which only matters when a toy is
     # generated, and neither command uses -t, so both are the same fit to the real CR data with the SR at the background
@@ -571,7 +573,7 @@ advanced:
           args: ["-M", "FitDiagnostics", "{workspace}", "-n", "_SbInj",
                   "--saveShapes", "--saveWithUncertainties", "--rMin", "-20", "--rMax", "20",
                   "-t", "-1", "--toysFrequentist", "--expectSignal", "1",
-                  "--setParameterRanges", "rgx{{(wjets|zjets|ttbar)_.*_[0-9]+_bin[0-9]+}}=0.05,3",
+                  "--setParameterRanges", "rgx{{(wjets|zjets|ttbar)_.*_bin[0-9]+}}=0.05,3",
                   "--cminDefaultMinimizerStrategy", "0"]
 
     # Two separate combine calls, matching Run2's actual makeGOF_allAlgos.sh —
