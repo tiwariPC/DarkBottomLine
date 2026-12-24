@@ -516,6 +516,15 @@ class TestCrossYearCanonicalization:
         assert _find_xsec("WtoLNu-2Jets_Bin-1J-PTLNu-200to400" + _TUNE + "_EVENTSELECTION", both) == pytest.approx(21.84)
         assert _find_xsec("WtoLNu-2Jets_Bin-2J-PTLNu-200to400" + _TUNE + "_EVENTSELECTION", both) == pytest.approx(54.77)
 
+    def test_exact_name_wins_over_substring(self):
+        # "ZH-Zto2L-Hto2B" is contained in "GluGluZH-Zto2L-Hto2B": whatever the order of the
+        # file, each sample gets its own cross-section, not that of the first partial match.
+        xs = {"ZH-Zto2L-Hto2B_Par-M-125" + _MINLO: 0.08545, "GluGluZH-Zto2L-Hto2B_Par-M-125" + _POW: 0.006838,
+              "ZH-Zto2Nu-Hto2B_Par-M-125" + _MINLO: 0.168, "GluGluZH-Zto2Nu-Hto2B_Par-M-125" + _POW: 0.01351}
+        for order in (xs, dict(reversed(list(xs.items())))):
+            for name, value in xs.items():
+                assert _find_xsec(name + "_EVENTSELECTION", order) == pytest.approx(value)
+
     @pytest.mark.parametrize("old,new,canon", PAIRS)
     def test_idempotent(self, old, new, canon):
         for n in (old, new):

@@ -247,14 +247,19 @@ def _find_xsec(stem: str, cross_sections: Dict[str, float]) -> Optional[float]:
     # 3. cleaned substring match in either direction — never across V+jets
     #    jet bins, or a 1J sample without its own entry would silently get
     #    the 2J xsec (the 2J canonical name is a substring of the 1J one).
+    #    The exact cleaned name wins over a substring: "ZH-Zto2L-Hto2B" is contained in
+    #    "GluGluZH-Zto2L-Hto2B", whose cross-section is 12 times smaller.
     one_jet = clean.endswith("_1J")
+    partial = None
     for k, v in cross_sections.items():
         k_clean = _clean_sample_name(k)
         if k_clean.endswith("_1J") != one_jet:
             continue
-        if k_clean == clean or k_clean in clean or clean in k_clean:
+        if k_clean == clean:
             return v
-    return None
+        if partial is None and (k_clean in clean or clean in k_clean):
+            partial = v
+    return partial
 
 
 def _extract_branches(objects: Dict[str, Any], variables: Optional[List[str]] = None) -> Dict[str, np.ndarray]:
