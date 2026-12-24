@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -221,6 +222,9 @@ def _merge_one_task(
     check_pool: ThreadPoolExecutor,
     work_dir: Path,
     staging_budget: Optional[_ByteBudget],
+    strict: bool = False,
+    retries: int = 3,
+    retry_wait: float = 60.0,
 ) -> MergeResult:
     out = task.output_root
     if not dry_run and out.exists() and out.stat().st_size > 0:
@@ -229,9 +233,22 @@ def _merge_one_task(
     results = list(check_pool.map(lambda p: check_file(p, check_timeout), task.files))
     good = [p for p, reason in results if reason is None]
     bad = [(p, reason) for p, reason in results if reason is not None]
+    if strict:
+        # A file that fails the check may only be unreachable for a moment (EOS): check it again
+        # and never merge a sample with files missing.
+        for _ in range(retries):
+            if not bad:
+                break
+            time.sleep(retry_wait)
+            again = list(check_pool.map(lambda p: check_file(p, check_timeout), [p for p, _ in bad]))
+            good += [p for p, reason in again if reason is None]
+            bad = [(p, reason) for p, reason in again if reason is not None]
+        good.sort()
     corrupt_entries = [f"BAD {p} : {reason}" for p, reason in bad]
 
     skip_note = f", skipped={len(bad)} bad file(s)" if bad else ""
+    if strict and bad:
+        return MergeResult(task, "fail", f"{task.group_key}: {len(bad)} unreadable file(s) (strict, no output)", corrupt_entries)
     if not good:
         return MergeResult(task, "fail", f"{task.group_key}: all files corrupt", corrupt_entries)
 
@@ -264,6 +281,10 @@ def _merge_one_task(
                 rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
             if rc == 0:
                 break
+            if strict:
+                if attempt < MAX_HADD_ATTEMPTS:
+                    time.sleep(retry_wait)
+                continue
             offenders = find_offenders(hadd_log, good)
             if not offenders or len(offenders) == len(good):
                 break
@@ -285,6 +306,12 @@ def _merge_one_task(
                 merge_target.replace(out)
             else:
                 shutil.copy2(merge_target, out)
+                if strict:
+                    size = merge_target.stat().st_size
+                    _, reason = check_file(str(out), check_timeout)
+                    if out.stat().st_size != size or reason is not None:
+                        out.unlink(missing_ok=True)
+                        return MergeResult(task, "fail", f"{task.group_key}: copy to {out} unreadable ({reason or 'size mismatch'}), removed", corrupt_entries)
                 merge_target.unlink(missing_ok=True)
 
         return MergeResult(task, "ok", f"{task.group_key} -> {out} ({len(good)} files{skip_note})", corrupt_entries)
@@ -337,6 +364,13 @@ def _parse_args() -> argparse.Namespace:
         help="Appended to each sample folder name for the output file, e.g. "
              "'_EVENTSELECTION' gives <sample>_EVENTSELECTION.root (default: none).",
     )
+    parser.add_argument(
+        "--strict", action="store_true",
+        help="Never merge a sample with files missing: re-check unreadable files (--retries, --retry-wait), rerun hadd "
+             "on the full list, verify the copied output; a sample that still fails gets no output.",
+    )
+    parser.add_argument("--retries", type=int, default=3, help="Strict mode: re-checks of unreadable files (default: 3).")
+    parser.add_argument("--retry-wait", type=float, default=60.0, help="Strict mode: seconds between retries (default: 60).")
     parser.add_argument("--dry-run", action="store_true", help="Only print planned hadd commands.")
     return parser.parse_args()
 
@@ -374,7 +408,7 @@ def main() -> int:
         future_map = {
             sample_pool.submit(
                 _merge_one_task, task, args.dry_run, args.batch, args.check_timeout,
-                check_pool, work_dir, staging_budget,
+                check_pool, work_dir, staging_budget, args.strict, args.retries, args.retry_wait,
             ): task
             for task in tasks
         }
