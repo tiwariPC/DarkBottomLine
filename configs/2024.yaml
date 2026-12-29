@@ -21,7 +21,7 @@ corrections:
    ewkNLO: data/corrections/ewk_nlo.yaml   # EWK NLO factor of W+jets / Z+jets / DY vs gen boson pT (see the file header)
    topPt: data/corrections/top_pt.yaml   # top pT reweighting of ttbar (TOP-23-008 Sec. 5.7, see the file header)
    pileup_name: "Collisions24_BCDEFGHI_goldenJSON"
-   btagSF: data/corrections/2024/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15_btagging.json.gz
+   btagSF: data/corrections/2024/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15_btagging_2026-10-14.json.gz   # BTV 2026-10-14 (kinematic-fit bug fixed); before: _btagging.json.gz of 2026-03-10
    muonSF_Z: data/corrections/2024/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15_muon_Z.json.gz   # ID x PF-isolation SFs, 15-200 GeV T&P on Z (copyfiles.md)
    electronSF: data/corrections/2024/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15_electron.json.gz
    electronHLT: data/corrections/2024/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15_electronHlt.json.gz
