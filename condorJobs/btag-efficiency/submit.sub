@@ -20,7 +20,7 @@
 
 REPO_DIR = /afs/cern.ch/work/p/ptiwari/bbdm-analysis/run3/DarkBottomLine
 CONFIG   = configs/2024.yaml
-OUTDIR   = /eos/cms/store/group/phys_susy/sus-23-008/run3_bbMET/btag_efficiency_slims/2024
+OUTDIR   = /eos/cms/store/group/phys_susy/sus-23-008/run3_bbMET/btag_efficiency_slims/per_process/2024
 
 # x509 proxy: shipped into the job sandbox and used for XRootD reads. The AFS
 # directory auto-resolves from your username (USER_INITIAL injected by
