@@ -89,7 +89,7 @@ def is_data_sample(sample_name: str) -> bool:
 
 def is_signal_sample(sample_name: str) -> bool:
     """Same rule as darkbottomline.cli._is_signal_sample (fastsim 2HDMa signal)."""
-    return "2hdma" in sample_name.lower()
+    return "2hdma" in sample_name.lower() or "tchanneldm" in sample_name.lower()
 
 
 def sample_kind(sample_name: str) -> str:

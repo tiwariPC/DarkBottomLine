@@ -100,7 +100,7 @@ def _is_signal_sample(input_list: List[str]) -> bool:
     Matches the "2hdma" substring convention used by dnn/phys_weight.py
     and configs/plotting.yaml's Signal_2HDMa pattern.
     """
-    return any("2hdma" in entry.lower() for entry in input_list)
+    return any(("2hdma" in entry.lower() or "tchanneldm" in entry.lower()) for entry in input_list)
 
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
